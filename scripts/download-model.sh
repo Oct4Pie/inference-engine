@@ -10,7 +10,9 @@ else
   hash=(shasum -a 256)
 fi
 check_file() {
-  printf '%s  %s\n' "$1" "$2" | "${hash[@]}" -c --status
+  local stated
+  stated=$("${hash[@]}" "$2")
+  [[ "${stated%% *}" == "$1" ]]
 }
 temporary=
 trap '[[ -z "$temporary" ]] || rm -f "$temporary"' EXIT

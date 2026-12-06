@@ -17,13 +17,17 @@ from tokenizers import Tokenizer
 class Sample:
     first: float
     last: float
-    timing: dict
 
 
 async def complete(client, kind: str, ids: list[int], output: int, model: str) -> Sample:
     llama = kind == "llama"
     path = "/completion" if llama else "/v1/completions"
-    params = {"prompt": ids, "temperature": 0, "ignore_eos": True, "stream": True}
+    params: dict[str, object] = {
+        "prompt": ids,
+        "temperature": 0,
+        "ignore_eos": True,
+        "stream": True,
+    }
     if llama:
         params.update(n_predict=output, cache_prompt=False, return_tokens=True)
     else:
@@ -31,7 +35,6 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
 
     first = last = None
     counts = None
-    engine_timing = {}
     async with client.stream("POST", path, json=params) as response:
         if response.is_error:
             await response.aread()
@@ -63,16 +66,22 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
         raise RuntimeError(f"{kind}: expected {len(ids)}/{output} tokens, got {counts}")
     if first is None or last is None:
         raise RuntimeError(f"{kind}: response contained no visible text")
-    return Sample(first, last, engine_timing)
+    return Sample(first, last)
 
 
-async def cohort(client, kind: str, ids: list[list[int]], output: int, model: str):
+async def cohort(
+    client: httpx.AsyncClient,
+    kind: str,
+    ids: list[list[int]],
+    output: int,
+    model: str,
+) -> tuple[float, list[Sample]]:
     begin = time.perf_counter()
     readings = await asyncio.gather(*(complete(client, kind, row, output, model) for row in ids))
     return begin, readings
 
 
-async def benchmark(args):
+async def benchmark(args: argparse.Namespace) -> None:
     tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
     config = httpx.Limits(
         max_connections=max(args.batch), max_keepalive_connections=max(args.batch)
@@ -115,7 +124,7 @@ async def benchmark(args):
             )
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=["native", "llama", "vllm"], required=True)
     parser.add_argument("--url", required=True)

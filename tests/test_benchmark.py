@@ -1,0 +1,41 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from bench_http import complete
+
+
+@pytest.mark.parametrize("engine", ["llama", "vllm"])
+def test_http_benchmark_validates_exact_counts(engine):
+    async def run(output):
+        def response(request):
+            body = json.loads(request.content)
+            assert body["prompt"] == [9, 10, 11, 12]
+            assert body["ignore_eos"]
+            if engine == "llama":
+                assert request.url.path == "/completion"
+                assert not body["cache_prompt"]
+                chunks = [
+                    {"content": "Test"},
+                    {"content": "", "timings": {"prompt_n": 4, "predicted_n": 2}},
+                ]
+            else:
+                assert request.url.path == "/v1/completions"
+                assert body["stream_options"]["include_usage"]
+                chunks = [
+                    {"choices": [{"text": "Test"}]},
+                    {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
+                ]
+            data = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks)
+            return httpx.Response(200, text=data + "data: [DONE]\n\n")
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(response), base_url="http://benchmark.test"
+        ) as client:
+            return await complete(client, engine, [9, 10, 11, 12], output, "qwen2.5-0.5b")
+
+    observed = asyncio.run(run(2))
+    assert observed.first <= observed.last
+    with pytest.raises(RuntimeError, match="expected 4/3 tokens, got"):
+        asyncio.run(run(3))
