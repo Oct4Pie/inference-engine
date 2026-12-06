@@ -13,4 +13,4 @@ export PYTHONPATH="${IE_BUILD_DIR:-build}:python"
 export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-8}"
 export OPENBLAS_NUM_THREADS="${IE_BLAS_THREADS:-8}"
 export HF_HUB_OFFLINE=1
-.venv/bin/pytest -q -s
+.venv/bin/pytest -q -s --basetemp "${IE_BUILD_DIR:-build}/pytest-tmp"
