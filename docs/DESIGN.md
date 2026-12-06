@@ -1,102 +1,31 @@
 # Design
 
-Run the public Qwen2.5-0.5B checkpoint end to end in a C++20 decoder. The
-same model and request scheduler drive CPU and CUDA so their behavior can be
-compared on identical token IDs. Apple Accelerate or system BLAS supplies the
-CPU matrix multiply. CUDA uses cuBLAS for dense projections and custom
-kernels for the attention and normalization work. Python supplies the upstream
-tokenizer, HTTP transport, and independent PyTorch reference.
-
 ```mermaid
 flowchart LR
-    HF[Qwen SafeTensors] --> Loader[C++ checkpoint loader]
-    Client[HTTP client] --> HTTP[FastAPI and Hugging Face tokenizer]
+    Client --> HTTP[FastAPI and tokenizer]
     HTTP --> Scheduler[Continuous batch scheduler]
-    Scheduler --> Decoder[C++ decoder via pybind11]
-    Loader --> Decoder
-    Decoder --> KV[Per-sequence paged KV cache]
-    Decoder --> CPU[BLAS and CPU operators]
-    Decoder --> GPU[cuBLAS and custom CUDA operators]
-    Torch[PyTorch reference] --> Tests[Operator and logits tests]
-    Decoder --> Tests
+    Scheduler --> Decoder[C++ decoder]
+    Weights[SafeTensors] --> Decoder
+    Decoder <--> KV[Per-sequence host KV pages]
+    Decoder --> CPU[Accelerate or OpenBLAS]
+    Decoder <--> CUDA[cuBLAS and CUDA kernels]
 ```
-
-## Decoder and state
-
-Flatten the new tokens from multiple requests into a row-major matrix. Run
-projections over these rows together. Append K/V in token order and compute
-attention against each row's own causal prefix. Return only the last logit row
-of each request during generation. Tests and perplexity evaluation can ask for
-every row. A sequence owns its pages and returns their memory when the request
-ends. Page addressing uses integer division and remainder, and a page contains
-all layers for a contiguous run of token positions.
-
-A single worker owns decode state. The public native binding also serializes
-calls into each model, so direct callers can safely share one model. The worker
-merges bounded prefill chunks
-with one pending decode token per active sequence and admits queued requests at
-step boundaries. This makes new admissions and cancellation possible without
-running the same model concurrently. The first generated token comes from
-prefill. Later tokens require one decode step each.
 
 ## Decisions
 
-- Start with Qwen2.5 rather than a general graph interpreter. QKV biases,
-  tied embeddings, split-half RoPE and grouped-query mapping are model-specific
-  and covered by the reference tests.
-- Use FP32 activations throughout. Quantization stores symmetric signed int8
-  or nibble-packed signed int4 weights, with a float scale per row group.
-  Runtime dequantization is part of the measured cost.
-- Keep KV page ownership on the host for both backends. CUDA stages the
-  required prefixes and returns operator results to the host. Persistent CUDA
-  weights avoid transferring a dense projection on every step, but
-  intermediate copies make this a correctness-oriented CUDA baseline.
-- Use explicit naive and online tiled attention paths to make the difference in
-  score storage independently testable. A vendor FlashAttention dependency
-  would hide the algorithm this project is intended to demonstrate.
-- Use local downloads and an opt-in CUDA build. The standard CI job can test a
-  real checkpoint without secrets or a GPU.
+- Implement Qwen2 directly. A graph interpreter would hide split-half RoPE, tied embeddings and the seven-to-one query-to-KV head mapping.
+- Flatten ragged batches so projections skip padding. One worker admits requests between steps and reserves a token per active job so whole-prompt prefill cannot stall decode. A model lock serializes direct calls.
+- Store pages in per-sequence vectors for local ownership and rollback. vLLM-style shared block tables would need shared ownership. Each layer gathers a contiguous K/V prefix per sequence, then slices it at each query's causal boundary.
+- Keep FP32 activations for comparison with the oracle. Int8 and int4 store symmetric weights with scales per row group. CPU BLAS uses a dequantization tile. CUDA unpacks inside the dot product.
+- Keep naive and online attention to expose score storage that vendor FlashAttention would hide. CUDA stages up to 16 K/V tokens across four warps.
+- Keep host-owned state across backends. GPU-resident state would change the cache and model interfaces. Projection weights stay on device after upload, but intermediates and gathered KV make host round trips. Attention launches once per query.
 
-## Operator and API contracts
+## State and serving
 
-`Model::step` accepts distinct persistent sequences, a non-empty token list
-per sequence and a choice of all, last or zero logit rows. It commits the
-new lengths only after each layer and the requested logit projections
-finish. The Python binding releases the GIL around native inference.
-A scheduler step can contain prefill and decode rows together. Even
-when a prompt is chunked, it is evaluated at its original absolute
-positions. There is no padding work between requests.
+Steps commit lengths after logits are ready. Failure drops newly allocated pages. Retry overwrites tentative slots. Native exceptions after a KV write remain untested. Intermediate prefill chunks skip the vocabulary projection. The last prompt row yields the first output token.
 
-The CPU baseline uses SGEMV for one row and SGEMM for multiple rows.
-Its online attention consumes one score at a time. CUDA uses separate
-QK, softmax and PV launches in the naive path. The tiled path uses four
-warps and stages up to 16 K/V tokens in shared memory, carrying only the
-running maximum, denominator, and output across tiles. Weight buffers
-are populated lazily on their first CUDA use. RoPE computes its
-trigonometric phase in FP64 and rotates its FP32 activations.
+The loader handles one F32 or BF16 SafeTensors file for the tested Qwen2 configuration. The API accepts text or token IDs with SSE and optional usage. Sampling takes `temperature`, `top_p` and `seed`. Greedy is the default. Use `--format int4 --group 64` for packed weights.
 
-The loopback server accepts UTF-8 text and raw token IDs through
-`/v1/completions`. The HTTP body is limited to 2 MiB before JSON parsing.
-The model context limits the combined prompt and generation length, and
-the API caps generation at 512 tokens. Streaming uses the tokenizer's
-incremental byte decoder and publishes usage when requested. Both active
-and waiting jobs have separate limits. Cancellation is tied to the HTTP
-response lifetime and frees the sequence's pages once in-flight work
-returns. A closed server stops admitting jobs and settles queued callers.
+Limits cover 2 MiB request bodies, 512 output tokens, model context, and separate active and waiting queues. Disconnects and shutdown release state after the in-flight step. Failures reach clients and local logs. Uvicorn logs access and `/health` reports readiness.
 
-The default launcher uses a checksum-verified local checkpoint. Run the
-unauthenticated listener on loopback for trusted clients.
-
-To try streamed completions, use the port printed by
-`./scripts/run.sh --port 0` as `PORT`.
-
-```bash
-curl -fsSN "http://127.0.0.1:$PORT/v1/completions" \
-  -H 'Content-Type: application/json' \
-  -d '{"prompt":"The capital of France is","max_tokens":8,"stream":true,"stream_options":{"include_usage":true}}'
-```
-
-Successful streams end with a finish reason, an optional usage event,
-and `[DONE]`. For greedy decoding leave `temperature` at its default
-of zero. Use `temperature`, `top_p` and `seed` for repeatable sampling.
-Try group-64 packed weights with `./scripts/run.sh --format int4 --group 64`.
+Use trusted loopback clients. Accounts, authorization, TLS, retry idempotency, service-wide metrics, a global KV budget and shared prefixes are absent. Sustained load, process-kill timing and the full 32,768-token context are unmeasured.

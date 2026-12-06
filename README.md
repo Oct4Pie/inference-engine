@@ -1,34 +1,38 @@
 # Qwen inference engine
 
-Run and serve the public Qwen2.5-0.5B language model locally with a C++20 decoder. The project gives inference and ML systems engineers a small codebase for examining KV paging, quantization, and continuous batching.
+A C++20 decoder and local HTTP server for Qwen2.5-0.5B.
 
-![Terminal recording of the running Qwen server reporting readiness and completing “The capital of France is” with “Paris”](docs/media/qwen-loopback.gif)
+The engine is small enough to trace a request from tokenization through continuous batching and decode. It gives you a place to compare attention algorithms and see what packed weights save in memory and cost in CPU time. [Design](docs/DESIGN.md) · [Qwen checkpoint](https://huggingface.co/Qwen/Qwen2.5-0.5B) · [MTPLX](https://github.com/youssofal/MTPLX)
 
-## Run and test
+![A loopback completion for “The capital of France is”](docs/media/qwen-loopback.gif)
 
-Install `uv`, Git, curl, make, and a C++20 compiler. On macOS, the Xcode command-line tools supply the compiler. On Linux, install the OpenBLAS development headers too. Both commands fetch the checksum-pinned public model and build with the locked tools.
+## Quick start
+
+Install `uv`, Git, curl, make, and a C++20 compiler. Use the Xcode command-line tools on macOS and install OpenBLAS development headers on Linux. The runners install the locked Python tools and download the checksum-pinned public model.
 
 ```bash
-./scripts/run.sh --port 0  # Serve on a free loopback port printed at startup
-./scripts/verify.sh       # Run the same CPU suite as CI
+./scripts/run.sh --port 0
+./scripts/verify.sh
 ```
 
-The API accepts `POST /v1/completions` with a text prompt or token IDs and streams SSE when you set `"stream": true`. It is a local, unauthenticated server.
+Set `PORT` to the loopback port printed by the server.
 
-## Architecture
+```bash
+curl -fsSN "http://127.0.0.1:$PORT/v1/completions" \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"The capital of France is","max_tokens":8,"stream":true}'
+```
 
-A Python HTTP server and the Hugging Face tokenizer feed a continuous-batch scheduler. The C++ decoder loads SafeTensors, keeps each sequence's KV cache in pages, and runs projections through Accelerate, OpenBLAS, or cuBLAS. The repo contains custom CUDA attention and normalization kernels and a Triton RMSNorm implementation. [Design](docs/DESIGN.md)
+Keep the unauthenticated server on loopback. See [CUDA setup](docs/CUDA.md) for an NVIDIA host.
 
-## Measured on Apple M5 Max
+## Results
 
-- **51.5 tok/s** at batch 1 and **253.7 tok/s** at batch 32 for native FP32 decode.
-- **27% of FP32 weight storage** for int8 with nearly identical perplexity on the 228-target corpus.
-- **62.6 tok/s** over HTTP at concurrency 32, compared with **120.3 tok/s** for llama.cpp.
+Native FP32 decode reached 51.5 tok/s at batch 1 and 253.7 tok/s at batch 32 on an Apple M5 Max. Group-64 int8 used 27% of the FP32 weight storage with nearly identical perplexity on 228 targets, but decoded more slowly. Over loopback at concurrency 1, this engine decoded at 0.77× llama.cpp's rate on 256-token outputs. See [benchmarks](docs/RESULTS.md).
 
-[Results and benchmark setup](docs/RESULTS.md)
+## How it was built
 
-## How this was built
+AI coding agents wrote the engine. Verification used code review, independent PyTorch and Hugging Face references, and real HTTP requests. CPU tests ran from a fresh clone, and CUDA and Triton compiled in Linux arm64 Docker.
 
-AI coding agents built the engine. Verification included a senior code review, GoogleTest, independent PyTorch and Hugging Face comparisons, real HTTP tests, dependency audits, a fresh-clone run, local benchmarks, and a Docker CUDA/Triton compile check. [Review guide](docs/REVIEW_GUIDE.md) · [NVIDIA measurement runbook](docs/NEXT_STEPS.md)
+## License
 
-**Prior work** · [MTPLX upstream](https://github.com/youssofal/MTPLX) and [Qwen3.5-0.8B MLX lab notes](docs/REVIEW_GUIDE.md#prior-work)
+This repository has no license file. The model and dependencies have their own terms.
