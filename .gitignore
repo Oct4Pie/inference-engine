@@ -1,8 +1,13 @@
 /build*/
 /.venv/
+/venv/
 /models/
+/data/
+/dist/
 /deps/
 /artifacts/
+*.safetensors
+*.gguf
 __pycache__/
 .pytest_cache/
 .ruff_cache/
