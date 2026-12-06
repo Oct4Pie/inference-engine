@@ -19,7 +19,7 @@ fi
 uv sync --inexact --locked --python 3.12 --managed-python
 export PATH="$PWD/.venv/bin:$PATH"
 ./scripts/download-model.sh
-uv pip install --python .venv/bin/python --target deps/llama-python sentencepiece==0.2.0 protobuf==4.25.8
+uv pip install --python .venv/bin/python --target deps/llama-python sentencepiece==0.2.1 protobuf==6.33.5
 gguf="models/qwen2.5-0.5b-$precision.gguf"
 if [[ ! -s "$gguf" ]]; then
   PYTHONPATH=deps/llama-python HF_HUB_OFFLINE=1 \
@@ -27,7 +27,7 @@ if [[ ! -s "$gguf" ]]; then
     --outtype "$precision" --outfile "$gguf.part"
   mv "$gguf.part" "$gguf"
 fi
-build_dir="${IE_LLAMA_BUILD_DIR:-build-llama-$mode}"
+build_dir="${IE_LLAMA_BUILD_DIR:-build-llama-$mode-$tag}"
 cmake -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_BUILD_NUMBER="${tag#b}" -DLLAMA_BUILD_COMMIT="$revision" \
   -DGGML_CUDA="$cuda" -DGGML_METAL=OFF -DGGML_BLAS=ON -DLLAMA_CURL=OFF \
