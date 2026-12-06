@@ -28,7 +28,9 @@ def test_http_benchmark_validates_exact_counts(engine):
                     {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
                 ]
             data = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks)
-            return httpx.Response(200, text=data + "data: [DONE]\n\n")
+            return httpx.Response(
+                200, text=data if engine == "llama" else data + "data: [DONE]\n\n"
+            )
 
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(response), base_url="http://benchmark.test"
@@ -39,3 +41,22 @@ def test_http_benchmark_validates_exact_counts(engine):
     assert observed.first <= observed.last
     with pytest.raises(RuntimeError, match="expected 4/3 tokens, got"):
         asyncio.run(run(3))
+
+
+@pytest.mark.parametrize("engine", ["native", "vllm"])
+def test_http_benchmark_rejects_stream_without_done(engine):
+    async def run():
+        chunks = [
+            {"choices": [{"text": "First"}]},
+            {"choices": [{"text": " second", "finish_reason": "length"}]},
+            {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
+        ]
+        data = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, text=data)),
+            base_url="http://benchmark.test",
+        ) as client:
+            return await complete(client, engine, [9, 10, 11, 12], 2, "qwen2.5-0.5b")
+
+    with pytest.raises(RuntimeError, match=rf"{engine}: response ended before \[DONE\]"):
+        asyncio.run(run())

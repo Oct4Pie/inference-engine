@@ -35,6 +35,7 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
 
     first = last = None
     counts = None
+    done = False
     async with client.stream("POST", path, json=params) as response:
         if response.is_error:
             await response.aread()
@@ -44,6 +45,7 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
                 continue
             data = line[6:]
             if data == "[DONE]":
+                done = True
                 break
             message = json.loads(data)
             if message.get("error"):
@@ -62,6 +64,8 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
                 last = time.perf_counter()
                 if first is None:
                     first = last
+    if not llama and not done:
+        raise RuntimeError(f"{kind}: response ended before [DONE]")
     if counts != (len(ids), output):
         raise RuntimeError(f"{kind}: expected {len(ids)}/{output} tokens, got {counts}")
     if first is None or last is None:
