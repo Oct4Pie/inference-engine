@@ -1,11 +1,17 @@
 import asyncio
 import json
+import socket
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import numpy as np
 import pytest
+import uvicorn
+from bench_http import complete
 from fastapi.testclient import TestClient
-from scheduler import Sampling, Scheduler, sample
+from scheduler import BusyError, Result, Sampling, Scheduler, sample
 from server import create_app
 from tokenizers import Tokenizer
 
@@ -152,3 +158,329 @@ def test_nonfinite_sampling_input_returns_422(native, tokenizer, field):
         )
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+def test_in_flight_cancellation_releases_state_and_preserves_surviving_job(native):
+    async def run():
+        started, resume = threading.Event(), threading.Event()
+        model = FakeModel(native, started=started, resume=resume)
+        scheduler = Scheduler(model, max_batch=2, token_budget=3)
+        cancelled = scheduler.submit([1, 2], 3, Sampling())
+        survivor = scheduler.submit([4], 2, Sampling())
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert cancelled.state is not None
+            cancelled.cancelled = True
+            resume.set()
+            assert await asyncio.wait_for(survivor.events.get(), 5) == Result(1)
+            assert await asyncio.wait_for(survivor.events.get(), 5) == Result(1, "length")
+            assert cancelled.state is None
+            assert cancelled.events.empty()
+            assert survivor.state is None
+        finally:
+            resume.set()
+            scheduler.close()
+            await asyncio.wait_for(worker, 5)
+
+    asyncio.run(run())
+
+
+class FailsFirstStep(FakeModel):
+    def step(self, inputs):
+        rows = super().step(inputs)
+        if self.calls == 1:
+            raise RuntimeError("injected decoder failure")
+        return rows
+
+
+def test_failed_batch_releases_all_states_and_next_request_runs(native):
+    async def run():
+        started, resume = threading.Event(), threading.Event()
+        model = FailsFirstStep(native, started=started, resume=resume)
+        scheduler = Scheduler(model, max_batch=2, token_budget=2)
+        batch = [scheduler.submit([token], 2, Sampling()) for token in (3, 4)]
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert all(job.state is not None for job in batch)
+            queued = scheduler.submit([5], 1, Sampling())
+            resume.set()
+            for job in batch:
+                error = await asyncio.wait_for(job.events.get(), 5)
+                assert isinstance(error, RuntimeError)
+                assert str(error) == "injected decoder failure"
+                assert job.state is None
+                assert job.events.empty()
+            assert await asyncio.wait_for(queued.events.get(), 5) == Result(1, "length")
+            assert model.calls == 2
+        finally:
+            resume.set()
+            scheduler.close()
+            await asyncio.wait_for(worker, 5)
+
+    asyncio.run(run())
+
+
+def test_shutdown_is_idempotent_and_releases_active_and_waiting_jobs(native):
+    async def run():
+        started, resume = threading.Event(), threading.Event()
+        scheduler = Scheduler(
+            FakeModel(native, started=started, resume=resume),
+            max_batch=1,
+            token_budget=1,
+        )
+        active = scheduler.submit([1, 2], 2, Sampling())
+        waiting = scheduler.submit([3], 2, Sampling())
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert active.state is not None and waiting.state is None
+            scheduler.close()
+            scheduler.close()
+            with pytest.raises(BusyError):
+                scheduler.submit([4], 1, Sampling())
+        finally:
+            resume.set()
+            scheduler.close()
+            await asyncio.wait_for(worker, 5)
+        for job in (active, waiting):
+            assert job.state is None
+            assert isinstance(job.events.get_nowait(), BusyError)
+            assert job.events.empty()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_decoder_failure_has_public_error_and_server_recovers(native, tokenizer, stream):
+    model = FailsFirstStep(native)
+    with TestClient(create_app(model, tokenizer, max_batch=1)) as client:
+        response = client.post(
+            "/v1/completions", json={"prompt": [2], "max_tokens": 1, "stream": stream}
+        )
+        assert "injected decoder failure" not in response.text
+        if stream:
+            assert response.status_code == 200
+            events = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+            assert events[-1] == "[DONE]"
+            assert [json.loads(event) for event in events[:-1]] == [
+                {"error": {"message": "inference failed", "type": "server_error"}}
+            ]
+        else:
+            assert response.status_code == 500
+            assert response.json() == {"detail": "inference failed"}
+
+        retry = client.post("/v1/completions", json={"prompt": [2], "max_tokens": 1})
+        assert retry.status_code == 200
+        assert retry.json()["usage"]["completion_tokens"] == 1
+
+
+def test_http_queue_rejects_overload_then_accepts_after_drain(native, tokenizer):
+    started, resume = threading.Event(), threading.Event()
+    model = FakeModel(native, started=started, resume=resume)
+    app = create_app(model, tokenizer, max_batch=1, max_pending=1)
+    body = {"prompt": [2], "max_tokens": 1}
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(client.post, "/v1/completions", json=body)
+        try:
+            assert started.wait(5)
+            waiting = client.portal.call(app.state.scheduler.submit, [3], 1, Sampling())
+            overload = client.post("/v1/completions", json=body)
+            assert overload.status_code == 503
+        finally:
+            resume.set()
+        assert running.result(timeout=5).status_code == 200
+        assert client.post("/v1/completions", json=body).status_code == 200
+        assert client.portal.call(waiting.events.get_nowait) == Result(1, "length")
+        assert model.calls == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"prompt": ""},
+        {"prompt": []},
+        {"prompt": [[1]]},
+        {"prompt": [True]},
+        {"prompt": [1.0]},
+        {"prompt": [0, -1]},
+        {"prompt": [1], "max_tokens": 0},
+        {"prompt": [1], "max_tokens": 513},
+        {"prompt": [1], "top_p": 0},
+        {"prompt": [1], "seed": 2**64},
+        {"prompt": [1], "stream_options": {"usage": True}},
+    ],
+)
+def test_invalid_completion_never_reaches_decoder(native, tokenizer, body):
+    model = FakeModel(native)
+    with TestClient(create_app(model, tokenizer)) as client:
+        response = client.post("/v1/completions", json=body)
+    assert response.status_code == 422
+    assert model.calls == 0
+
+
+def test_http_accepts_exact_context_and_rejects_one_token_over(native, tokenizer):
+    model = FakeModel(native)
+    with TestClient(create_app(model, tokenizer, prefill_chunk=64)) as client:
+        exact = client.post(
+            "/v1/completions",
+            json={"prompt": [2] * 63, "max_tokens": 1, "temperature": 2, "seed": 2**64 - 1},
+        )
+        assert exact.status_code == 200
+        assert exact.json()["usage"]["total_tokens"] == model.context
+        over = client.post("/v1/completions", json={"prompt": [2] * 63, "max_tokens": 2})
+        assert over.status_code == 422
+        assert model.calls == 1
+
+
+def test_sse_buffers_split_utf8_until_a_complete_character(native, tokenizer):
+    text = "𐍈"
+    tokens = tokenizer.encode(text, add_special_tokens=False).ids
+    assert len(tokens) > 1
+
+    class ScriptedTokens(FakeModel):
+        vocab = native.vocab
+        eos = native.eos
+
+        def step(self, inputs):
+            self.token = tokens[self.calls]
+            return super().step(inputs)
+
+    body = {
+        "prompt": [1],
+        "max_tokens": len(tokens),
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    with TestClient(create_app(ScriptedTokens(native), tokenizer)) as client:
+        response = client.post("/v1/completions", json=body)
+    assert response.status_code == 200
+    events = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1] == "[DONE]"
+    first, finished, usage = map(json.loads, events[:-1])
+    assert first["choices"][0]["text"] == text
+    assert finished["choices"][0]["finish_reason"] == "length"
+    assert usage["choices"] == []
+    assert usage["usage"]["completion_tokens"] == len(tokens)
+
+
+@pytest.fixture
+def live_url(native, tokenizer):
+    app = create_app(native, tokenizer, max_batch=2, token_budget=4, prefill_chunk=2)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            with httpx.Client(base_url=url, trust_env=False, timeout=0.5) as client:
+                while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert server.started, "Uvicorn did not start"
+                assert client.get("/health").json() == {"status": "ready"}
+            yield url
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            assert not worker.is_alive(), "Uvicorn did not shut down"
+
+
+def test_concurrent_real_http_streams_match_each_requests_own_completion(live_url, tokenizer):
+    async def run():
+        path = "/v1/completions"
+        prompts = ["The capital of France is", "The opposite of hot is"]
+        async with httpx.AsyncClient(base_url=live_url, trust_env=False, timeout=10) as client:
+            bodies = [
+                {
+                    "prompt": prompt,
+                    "max_tokens": 4,
+                    "ignore_eos": True,
+                    "temperature": 0.7,
+                    "top_p": 0.95,
+                    "seed": 701 + index,
+                }
+                for index, prompt in enumerate(prompts)
+            ]
+            isolated = []
+            for body in bodies:
+                response = await client.post(path, json=body)
+                response.raise_for_status()
+                isolated.append(response.json())
+            assert isolated[0]["choices"][0]["text"] != isolated[1]["choices"][0]["text"]
+
+            async def stream_from_token_ids(index):
+                # Send the same prompt as raw IDs so this also checks tokenization parity.
+                ids = tokenizer.encode(prompts[index], add_special_tokens=False).ids
+                body = {
+                    **bodies[index],
+                    "prompt": ids,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                }
+                async with client.stream("POST", path, json=body) as response:
+                    response.raise_for_status()
+                    assert response.headers["content-type"].startswith("text/event-stream")
+                    events = [
+                        line[6:]
+                        async for line in response.aiter_lines()
+                        if line.startswith("data: ")
+                    ]
+                assert events[-1] == "[DONE]"
+                packets = [json.loads(event) for event in events[:-1]]
+                expected = isolated[index]
+                assert (
+                    "".join(p["choices"][0]["text"] for p in packets[:-1])
+                    == expected["choices"][0]["text"]
+                )
+                assert packets[-2]["choices"][0]["finish_reason"] == "length"
+                assert packets[-1]["choices"] == []
+                assert packets[-1]["usage"] == expected["usage"]
+                assert {p["id"] for p in packets} == {packets[-1]["id"]}
+                return packets[-1]["id"]
+
+            first, second = await asyncio.gather(*(stream_from_token_ids(i) for i in range(2)))
+            assert len({first, second, *(row["id"] for row in isolated)}) == 4
+            ids = tokenizer.encode(prompts[0], add_special_tokens=False).ids
+            observed = await complete(client, "native", ids, 4, "qwen2.5-0.5b")
+            assert observed.first <= observed.last
+
+    asyncio.run(run())
+
+
+def test_scheduler_reserves_decode_budget_and_rotates_prefill_priority(native):
+    class RecordingScheduler(Scheduler):
+        def __init__(self):
+            super().__init__(FakeModel(native), max_batch=3, token_budget=5)
+            self.calls = []
+
+        def _step(self, entries):
+            self.calls.append([(tokens, emit) for _, tokens, emit in entries])
+            return super()._step(entries)
+
+    async def run():
+        scheduler = RecordingScheduler()
+        decode = scheduler.submit([1], 4, Sampling())
+        left = scheduler.submit([2, 3, 4, 5, 6], 1, Sampling())
+        right = scheduler.submit([7, 8, 9, 10, 11], 1, Sampling())
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            for _ in range(3):
+                assert await asyncio.wait_for(decode.events.get(), 5) == Result(1)
+            assert await asyncio.wait_for(decode.events.get(), 5) == Result(1, "length")
+            assert await asyncio.wait_for(left.events.get(), 5) == Result(1, "length")
+            assert await asyncio.wait_for(right.events.get(), 5) == Result(1, "length")
+
+            assert scheduler.calls == [
+                [([1], True), ([2, 3, 4], False), ([7], False)],
+                [([5, 6], True), ([8, 9], False), ([1], True)],
+                [([10, 11], True), ([1], True)],
+                [([1], True)],
+            ]
+        finally:
+            scheduler.close()
+            await asyncio.wait_for(worker, 5)
+
+    asyncio.run(run())

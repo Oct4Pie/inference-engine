@@ -1,7 +1,5 @@
 import asyncio
-import threading
 
-import numpy as np
 import pytest
 from scheduler import BusyError, Sampling, Scheduler
 
