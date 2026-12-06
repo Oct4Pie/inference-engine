@@ -1,77 +1,34 @@
 # Qwen inference engine
 
-A C++20 inference engine for the public Qwen2.5-0.5B base checkpoint. It
-loads SafeTensors, runs the decoder, keeps a paged KV cache per sequence,
-and serves streaming text completions with continuous batching. The CPU
-backend uses Accelerate or OpenBLAS. The CUDA backend uses cuBLAS and
-custom kernels, with a device-resident Triton RMSNorm comparison.
+Run and serve the public Qwen2.5-0.5B language model locally with a C++20 decoder. The project gives inference and ML systems engineers a small codebase for examining KV paging, quantization, and continuous batching.
 
-## Run it
+![Terminal recording of the running Qwen server reporting readiness and completing “The capital of France is” with “Paris”](docs/media/qwen-loopback.gif)
 
-On macOS, install the Xcode command-line tools and `uv`. On Linux, also
-install a C++20 compiler, Git and OpenBLAS headers. From the repository root:
+## Run and test
+
+Install `uv`, Git, curl, make, and a C++20 compiler. On macOS, the Xcode command-line tools supply the compiler. On Linux, install the OpenBLAS development headers too. Both commands fetch the checksum-pinned public model and build with the locked tools.
 
 ```bash
-./scripts/run.sh
+./scripts/run.sh --port 0  # Serve on a free loopback port printed at startup
+./scripts/verify.sh       # Run the same CPU suite as CI
 ```
 
-The first run downloads and checks the pinned public checkpoint (~950 MiB
-including its tokenizer), builds the extension and starts the server on
-`127.0.0.1:8000`. In another terminal:
+The API accepts `POST /v1/completions` with a text prompt or token IDs and streams SSE when you set `"stream": true`. It is a local, unauthenticated server.
 
-```bash
-curl -sS http://127.0.0.1:8000/v1/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"qwen2.5-0.5b","prompt":"The capital of France is","max_tokens":12}'
+## Architecture
 
-curl -sSN http://127.0.0.1:8000/v1/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"prompt":"The capital of France is","max_tokens":12,"stream":true}'
-```
+A Python HTTP server and the Hugging Face tokenizer feed a continuous-batch scheduler. The C++ decoder loads SafeTensors, keeps each sequence's KV cache in pages, and runs projections through Accelerate, OpenBLAS, or cuBLAS. The repo contains custom CUDA attention and normalization kernels and a Triton RMSNorm implementation. [Design](docs/DESIGN.md)
 
-Send one text prompt or one list of token IDs per request. Greedy sampling
-is the default. Set `temperature`, `top_p` and `seed` for seeded sampling.
-The server supports EOS and length finishes, SSE with `[DONE]`, optional
-streaming usage, `/v1/models` and `/health`. It serves base-model text
-continuations. Use `./scripts/run.sh --format int4 --group 64` to try
-packed CPU weights. This local server has no authentication.
+## Measured on Apple M5 Max
 
-## Verify and benchmark
+- **51.5 tok/s** at batch 1 and **253.7 tok/s** at batch 32 for native FP32 decode.
+- **27% of FP32 weight storage** for int8 with nearly identical perplexity on the 228-target corpus.
+- **62.6 tok/s** over HTTP at concurrency 32, compared with **120.3 tok/s** for llama.cpp.
 
-Run the full CPU suite from a fresh clone with the same command used by
-CI. It installs the locked Python dependencies, verifies the public
-checkpoint and starts and stops its own loopback test server.
+[Results and benchmark setup](docs/RESULTS.md)
 
-```bash
-./scripts/verify.sh
-```
+## How this was built
 
-The benchmark and Docker CUDA compile check are separate commands.
+AI coding agents built the engine. Verification included a senior code review, GoogleTest, independent PyTorch and Hugging Face comparisons, real HTTP tests, dependency audits, a fresh-clone run, local benchmarks, and a Docker CUDA/Triton compile check. [Review guide](docs/REVIEW_GUIDE.md) · [NVIDIA measurement runbook](docs/NEXT_STEPS.md)
 
-```bash
-./scripts/bench-local.sh
-./scripts/cuda-compile.sh
-```
-
-AI coding agents built this project. Verification uses GoogleTest,
-independent PyTorch/Hugging Face comparisons, generated decoder state cases,
-scheduler and HTTP tests,
-lint, type checks, and a Linux/arm64 Docker build of the CUDA extension
-and Triton kernel. The Apple Silicon CPU path was tested with the full
-checkpoint. CUDA and Triton device runs require NVIDIA hardware.
-
-Start the review with the [design](docs/DESIGN.md), then follow the
-[review guide](docs/REVIEW_GUIDE.md). The [measured results](docs/RESULTS.md)
-describe the workload and observed trade-offs. The
-[GPU runbook](docs/NEXT_STEPS.md) has correctness, profiling and
-cross-runtime benchmark commands.
-
-## Prior work
-
-- [MTPLX upstream](https://github.com/youssofal/MTPLX) uses Apple Silicon for
-  inference and speculative decoding. The owner's individual commit links
-  weren't available in this workspace.
-- [Qwen3.5-0.8B MLX Lab](../qwen35-08b-lab/README.md) is the local
-  Apple Silicon training and evaluation workspace.
-
-[Checkpoint and model license](https://huggingface.co/Qwen/Qwen2.5-0.5B)
+**Prior work** · [MTPLX upstream](https://github.com/youssofal/MTPLX) and [Qwen3.5-0.8B MLX lab notes](docs/REVIEW_GUIDE.md#prior-work)
