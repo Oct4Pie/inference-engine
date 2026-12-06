@@ -18,11 +18,55 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from scheduler import BusyError, Decoder, Result, Sampling, Scheduler
+from starlette.types import ASGIApp, Receive, Scope, Send
 from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
 
 MODEL_ID = "qwen2.5-0.5b"
 LOG = logging.getLogger(__name__)
+MAX_COMPLETION_BYTES = 2 * 1024 * 1024
+
+
+class CompletionBodyLimit:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] != "/v1/completions"
+        ):
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > MAX_COMPLETION_BYTES:
+                await JSONResponse(status_code=413, content={"detail": "request body too large"})(
+                    scope, receive, send
+                )
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        # Replay the bounded body once. StreamingResponse still receives disconnects.
+        received_body = False
+
+        async def replay():
+            nonlocal received_body
+            if received_body:
+                return await receive()
+            received_body = True
+            payload = bytes(body)
+            body.clear()
+            return {"type": "http.request", "body": payload}
+
+        await self.app(scope, replay, send)
 
 
 class StreamOptions(BaseModel):
@@ -56,6 +100,7 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
             await worker
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(CompletionBodyLimit)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, error: RequestValidationError):

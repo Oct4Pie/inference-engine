@@ -12,7 +12,7 @@ import uvicorn
 from bench_http import complete
 from fastapi.testclient import TestClient
 from scheduler import BusyError, Result, Sampling, Scheduler, sample
-from server import create_app
+from server import MAX_COMPLETION_BYTES, create_app
 from tokenizers import Tokenizer
 
 
@@ -136,6 +136,35 @@ def test_sequence_allocation_failure_reaches_caller_and_worker_recovers(native, 
         body = {"prompt": [1], "max_tokens": 1}
         assert client.post("/v1/completions", json=body, timeout=5).status_code == 500
         assert client.post("/v1/completions", json=body, timeout=5).status_code == 200
+
+
+def test_http_body_limit_counts_chunked_bytes_and_accepts_exact_limit(native, tokenizer):
+    fake = FakeModel(native)
+    headers = {"Content-Type": "application/json"}
+    body = b'{"prompt":[1],"max_tokens":1}'
+    padding = b" " * (MAX_COMPLETION_BYTES - len(body))
+
+    async def oversized():
+        yield body
+        yield padding
+        yield b" "
+
+    async def run():
+        app = create_app(fake, tokenizer)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                rejected = await client.post("/v1/completions", content=oversized(), headers=headers)
+                assert rejected.status_code == 413
+                assert fake.calls == 0
+                accepted = await client.post(
+                    "/v1/completions", content=body + padding, headers=headers
+                )
+                assert accepted.status_code == 200
+                assert fake.calls == 1
+
+    asyncio.run(run())
 
 
 def test_http_real_qwen_with_usage(native, tokenizer):
