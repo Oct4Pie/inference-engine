@@ -31,7 +31,9 @@ every row. A sequence owns its pages and returns their memory when the request
 ends. Page addressing uses integer division and remainder, and a page contains
 all layers for a contiguous run of token positions.
 
-A single worker owns the model and sequences. It merges bounded prefill chunks
+A single worker owns decode state. The public native binding also serializes
+calls into each model, so direct callers can safely share one model. The worker
+merges bounded prefill chunks
 with one pending decode token per active sequence and admits queued requests at
 step boundaries. This makes new admissions and cancellation possible without
 running the same model concurrently. The first generated token comes from
@@ -73,7 +75,28 @@ running maximum, denominator, and output across tiles. Weight buffers
 are populated lazily on their first CUDA use. RoPE computes its
 trigonometric phase in FP64 and rotates its FP32 activations.
 
-The loopback server accepts strings and raw token IDs through
-`/v1/completions`. Streaming uses the tokenizer's incremental byte decoder
-and publishes usage when requested. The request queue is bounded.
-Cancellation frees the sequence's pages once in-flight work returns.
+The loopback server accepts UTF-8 text and raw token IDs through
+`/v1/completions`. The HTTP body is limited to 2 MiB before JSON parsing.
+The model context limits the combined prompt and generation length, and
+the API caps generation at 512 tokens. Streaming uses the tokenizer's
+incremental byte decoder and publishes usage when requested. Both active
+and waiting jobs have separate limits. Cancellation is tied to the HTTP
+response lifetime and frees the sequence's pages once in-flight work
+returns. A closed server stops admitting jobs and settles queued callers.
+
+The default launcher uses a checksum-verified local checkpoint. Run the
+unauthenticated listener on loopback for trusted clients.
+
+To try streamed completions, use the port printed by
+`./scripts/run.sh --port 0` as `PORT`.
+
+```bash
+curl -fsSN "http://127.0.0.1:$PORT/v1/completions" \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"The capital of France is","max_tokens":8,"stream":true,"stream_options":{"include_usage":true}}'
+```
+
+Successful streams end with a finish reason, an optional usage event,
+and `[DONE]`. For greedy decoding leave `temperature` at its default
+of zero. Use `temperature`, `top_p` and `seed` for repeatable sampling.
+Try group-64 packed weights with `./scripts/run.sh --format int4 --group 64`.

@@ -22,7 +22,9 @@ CUDA_VISIBLE_DEVICES=0 IE_BUILD_DIR=build-gpu IE_TEST_BACKEND=cuda \
 
 uv venv --python 3.12 build-gpu/triton-venv
 uv pip install --python build-gpu/triton-venv/bin/python \
-  --index-url https://download.pytorch.org/whl/cu128 torch==2.9.1
+  --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0
+build-gpu/triton-venv/bin/python -c 'import torch, triton; print(torch.__version__, triton.__version__)' \
+  | tee artifacts/rms-environment.txt
 CUDA_VISIBLE_DEVICES=0 PYTHONPATH=build-gpu:python \
   build-gpu/triton-venv/bin/python -m triton_rms | tee artifacts/rms-cuda-vs-triton.jsonl
 ```
@@ -30,7 +32,9 @@ CUDA_VISIBLE_DEVICES=0 PYTHONPATH=build-gpu:python \
 The operator and checkpoint tests compare CUDA to a CPU PyTorch oracle.
 The Triton comparison uses the same resident input, output and weight
 layout for both kernels, then uses CUDA graph timing to reduce Python
-launch overhead. It checks both outputs against PyTorch before timing.
+launch overhead. It checks both outputs against PyTorch before timing. The
+CUDA-enabled PyTorch wheel supplies its compatible Triton version. The
+offline compile job uses a separate pinned Triton compiler.
 
 ## GPU baselines and profiling
 
@@ -99,9 +103,9 @@ llama.cpp:
 
 ```bash
 ./scripts/prepare-llama.sh cuda
-CUDA_VISIBLE_DEVICES=0 build-llama-cuda/bin/llama-server \
-  --model models/qwen2.5-0.5b-bf16.gguf --port 8000 --n-gpu-layers 99 \
-  --ctx-size 8192 --parallel 32 --cache-ram 0 --cache-type-k bf16 --cache-type-v bf16
+CUDA_VISIBLE_DEVICES=0 build-llama-cuda-b12977/bin/llama-server \
+  --model models/qwen2.5-0.5b-b12977-bf16.gguf --port 8000 --n-gpu-layers 99 \
+  --host 127.0.0.1 --ctx-size 8192 --parallel 32 --cache-ram 0 --cache-type-k bf16 --cache-type-v bf16
 ```
 
 vLLM:
@@ -111,7 +115,8 @@ docker run --rm --gpus device=0 -p 127.0.0.1:8000:8000 \
   -v "$PWD/models:/models:ro" -e HF_HUB_OFFLINE=1 --ipc=host \
   vllm/vllm-openai:v0.10.2 --model /models/qwen2.5-0.5b \
   --served-model-name qwen2.5-0.5b --dtype bfloat16 --max-model-len 256 \
-  --max-num-seqs 32 --max-num-batched-tokens 128 --no-enable-prefix-caching
+  --max-num-seqs 32 --max-num-batched-tokens 128 --enable-chunked-prefill \
+  --no-enable-prefix-caching
 ```
 
 In a separate terminal set `engine` to `native`, `llama`, or `vllm`
@@ -157,3 +162,9 @@ actual total from the receipt alongside the machine metadata. Rental
 cost is **not yet measured**.
 
 [vLLM 0.10.2 completion API](https://docs.vllm.ai/en/v0.10.2/serving/openai_compatible_server.html)
+
+## Public links for prior work
+
+Add the owner's public MTPLX commit URLs and the public Qwen3.5-0.8B MLX
+lab URL to [Prior work](REVIEW_GUIDE.md#prior-work) when available. The
+local lab checkout is `../qwen35-08b-lab`.
