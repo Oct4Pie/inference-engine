@@ -35,4 +35,4 @@ AI coding agents wrote the engine. Verification used code review, independent Py
 
 ## License
 
-This repository has no license file. The model and dependencies have their own terms.
+[MIT](LICENSE). The model and dependencies have their own terms.
