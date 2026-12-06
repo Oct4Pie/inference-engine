@@ -3,7 +3,7 @@ import json
 
 import httpx
 import pytest
-from bench_http import complete
+from bench_http import Sample, complete, decode_cohort_rate
 
 
 @pytest.mark.parametrize("engine", ["llama", "vllm"])
@@ -60,3 +60,9 @@ def test_http_benchmark_rejects_stream_without_done(engine):
 
     with pytest.raises(RuntimeError, match=rf"{engine}: response ended before \[DONE\]"):
         asyncio.run(run())
+
+
+def test_decode_rate_requires_a_measurable_text_interval():
+    with pytest.raises(RuntimeError, match="nonzero interval"):
+        decode_cohort_rate([Sample(1.0, 1.0)], output=3)
+    assert decode_cohort_rate([Sample(1.0, 2.0), Sample(1.5, 3.0)], output=3) == 2.0

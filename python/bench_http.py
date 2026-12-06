@@ -19,6 +19,13 @@ class Sample:
     last: float
 
 
+def decode_cohort_rate(samples: list[Sample], output: int) -> float:
+    seconds = max(item.last for item in samples) - min(item.first for item in samples)
+    if seconds <= 0:
+        raise RuntimeError("decode rate needs a nonzero interval between visible text events")
+    return len(samples) * (output - 1) / seconds
+
+
 async def complete(client, kind: str, ids: list[int], output: int, model: str) -> Sample:
     llama = kind == "llama"
     path = "/completion" if llama else "/v1/completions"
@@ -102,12 +109,10 @@ async def benchmark(args: argparse.Namespace) -> None:
                 begin, prefill = await cohort(client, args.engine, ids, 1, args.model)
                 prefill_seconds = max(item.first for item in prefill) - begin
                 begin, decode = await cohort(client, args.engine, ids, args.output, args.model)
-                first = min(item.first for item in decode)
-                last = max(item.last for item in decode)
                 runs.append(
                     {
                         "prefill_plus_first_tok_s": batch * args.prompt / prefill_seconds,
-                        "decode_cohort_tok_s": batch * (args.output - 1) / (last - first),
+                        "decode_cohort_tok_s": decode_cohort_rate(decode, args.output),
                         "ttft_p50_ms": 1000
                         * statistics.median(item.first - begin for item in decode),
                         "ttft_max_ms": 1000 * (max(item.first for item in decode) - begin),
