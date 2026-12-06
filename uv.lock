@@ -757,6 +757,7 @@ dependencies = [
 
 [package.dev-dependencies]
 build = [
+    { name = "cmake" },
     { name = "pybind11" },
 ]
 dev = [
@@ -783,7 +784,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-build = [{ name = "pybind11", specifier = "==2.13.6" }]
+build = [
+    { name = "cmake", specifier = ">=3.22" },
+    { name = "pybind11", specifier = "==2.13.6" },
+]
 dev = [
     { name = "cmake", specifier = ">=3.22" },
     { name = "httpx", specifier = "==0.28.1" },

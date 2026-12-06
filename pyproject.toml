@@ -12,11 +12,11 @@ dependencies = [
 
 [dependency-groups]
 build = [
+  "cmake>=3.22",
   "pybind11==2.13.6",
 ]
 dev = [
   {include-group = "build"},
-  "cmake>=3.22",
   "httpx==0.28.1",
   "hypothesis==6.140.2",
   "mypy==1.17.1",

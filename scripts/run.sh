@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-uv sync --inexact --frozen --python 3.12 --no-dev --group build
+uv sync --inexact --locked --python 3.12 --managed-python --no-dev --group build
+export PATH="$PWD/.venv/bin:$PATH"
 ./scripts/download-model.sh
 ./scripts/build.sh -DIE_TESTS=OFF -DIE_CUDA=OFF
 export PYTHONPATH="${IE_BUILD_DIR:-build}:python"

@@ -8,7 +8,7 @@ export PATH="$PWD/.venv/bin:$PATH"
 .venv/bin/ruff format --check python tests
 .venv/bin/mypy python
 for script in scripts/*.sh; do bash -n "$script"; done
-./scripts/build.sh -DIE_TESTS=ON "$@"
+./scripts/build.sh -DIE_TESTS=ON -DIE_CUDA=OFF -DIE_PYTHON=ON "$@"
 ctest --test-dir "${IE_BUILD_DIR:-build}" --output-on-failure --no-tests=error
 export PYTHONPATH="${IE_BUILD_DIR:-build}:python"
 export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-8}"
