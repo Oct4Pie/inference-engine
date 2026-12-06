@@ -54,3 +54,26 @@ prefill. Later tokens require one decode step each.
   would hide the algorithm this project is intended to demonstrate.
 - Use local downloads and an opt-in CUDA build. The standard CI job can test a
   real checkpoint without secrets or a GPU.
+
+## Operator and API contracts
+
+`Model::step` accepts distinct persistent sequences, a non-empty token list
+per sequence and a choice of all, last or zero logit rows. It commits the
+new lengths only after each layer and the requested logit projections
+finish. The Python binding releases the GIL around native inference.
+A scheduler step can contain prefill and decode rows together. Even
+when a prompt is chunked, it is evaluated at its original absolute
+positions. There is no padding work between requests.
+
+The CPU baseline uses SGEMV for one row and SGEMM for multiple rows.
+Its online attention consumes one score at a time. CUDA uses separate
+QK, softmax and PV launches in the naive path. The tiled path uses four
+warps and stages up to 16 K/V tokens in shared memory, carrying only the
+running maximum, denominator, and output across tiles. Weight buffers
+are populated lazily on their first CUDA use. RoPE computes its
+trigonometric phase in FP64 and rotates its FP32 activations.
+
+The loopback server accepts strings and raw token IDs through
+`/v1/completions`. Streaming uses the tokenizer's incremental byte decoder
+and publishes usage when requested. The request queue is bounded.
+Cancellation frees the sequence's pages once in-flight work returns.
