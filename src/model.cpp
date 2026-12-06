@@ -10,6 +10,17 @@
 #include <unordered_set>
 
 namespace ie {
+namespace {
+int config_integer(const nlohmann::json& config, const char* key) {
+  const auto& value = config.at(key);
+  if (!value.is_number_integer() || value < 0 ||
+      value > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+    throw std::invalid_argument(std::string("invalid integer model config: ") + key);
+  }
+  return value.get<int>();
+}
+}  // namespace
+
 struct Projection {
   Matrix matrix;
   Floats bias;
@@ -100,19 +111,20 @@ Model::Model(const std::filesystem::path& directory, const std::string& backend,
       (config.contains("rope_scaling") && !config.at("rope_scaling").is_null())) {
     throw std::invalid_argument("checkpoint must use supported Qwen2 configuration");
   }
-  hidden_ = config.at("hidden_size");
-  const int heads = config.at("num_attention_heads");
-  kv_heads_ = config.at("num_key_value_heads");
-  vocab_ = config.at("vocab_size");
-  eos_ = config.at("eos_token_id");
-  context_ = config.at("max_position_embeddings");
+  hidden_ = config_integer(config, "hidden_size");
+  const int heads = config_integer(config, "num_attention_heads");
+  kv_heads_ = config_integer(config, "num_key_value_heads");
+  vocab_ = config_integer(config, "vocab_size");
+  eos_ = config_integer(config, "eos_token_id");
+  context_ = config_integer(config, "max_position_embeddings");
   epsilon_ = config.at("rms_norm_eps");
   theta_ = config.at("rope_theta");
-  const int depth = config.at("num_hidden_layers");
-  const int mlp = config.at("intermediate_size");
+  const int depth = config_integer(config, "num_hidden_layers");
+  const int mlp = config_integer(config, "intermediate_size");
   if (hidden_ <= 0 || heads <= 0 || kv_heads_ <= 0 || heads % kv_heads_ || hidden_ % heads ||
       vocab_ <= 0 || eos_ < 0 || eos_ >= vocab_ || context_ <= 0 || depth <= 0 || mlp <= 0 ||
-      page_size_ <= 0 || page_size_ > context_ || group <= 0 || epsilon_ <= 0 || theta_ <= 0) {
+      page_size_ <= 0 || page_size_ > context_ || group <= 0 ||
+      !std::isfinite(epsilon_) || epsilon_ <= 0 || !std::isfinite(theta_) || theta_ <= 0) {
     throw std::invalid_argument("invalid model dimensions");
   }
   dim_ = hidden_ / heads;
@@ -187,7 +199,7 @@ std::vector<Logits> Model::step(const std::vector<Input>& batch) {
       for (std::size_t j = 0; j < batch.size(); ++j) {
         auto& state = *batch[j].sequence;
         for (int row = starts[j]; row < starts[j + 1]; ++row) {
-          const int position = positions[j] + row - starts[j];
+          const int position = positions[j] + (row - starts[j]);
           auto query = std::span(q).subspan(static_cast<std::size_t>(row) * hidden_, hidden_);
           auto key = std::span(k).subspan(static_cast<std::size_t>(row) * kv_width, kv_width);
           ops_->rope(query, dim_, position, theta_);
@@ -195,10 +207,10 @@ std::vector<Logits> Model::step(const std::vector<Input>& batch) {
           state.set(layer_id, position, key,
                     View(v).subspan(static_cast<std::size_t>(row) * kv_width, kv_width));
         }
-        state.gather(layer_id, positions[j] + starts[j + 1] - starts[j], keys, values);
+        state.gather(layer_id, positions[j] + (starts[j + 1] - starts[j]), keys, values);
         for (int row = starts[j]; row < starts[j + 1]; ++row) {
           const auto offset = static_cast<std::size_t>(row) * hidden_;
-          const auto entries = static_cast<std::size_t>(positions[j] + row - starts[j] + 1) * kv_width;
+          const auto entries = static_cast<std::size_t>(positions[j] + (row - starts[j]) + 1) * kv_width;
           const auto result = ops_->attention(View(q).subspan(offset, hidden_), View(keys).first(entries),
                                               View(values).first(entries), kv_heads_, dim_, tiled_);
           std::copy(result.begin(), result.end(), attended.data() + offset);

@@ -70,6 +70,24 @@ def tiny_model(checkpoint):
     return Model(str(checkpoint), page_size=PAGE)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("hidden_size", 16.5),
+        ("num_hidden_layers", 2**32 + 2),
+        ("eos_token_id", True),
+        ("eos_token_id", -1),
+        ("rope_theta", 1e40),
+    ],
+)
+def test_model_rejects_config_values_before_narrowing(checkpoint, tmp_path, field, value):
+    config = json.loads((checkpoint / "config.json").read_text())
+    config[field] = value
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="invalid .*model"):
+        Model(str(tmp_path), page_size=PAGE)
+
+
 def full_logits(model, tokens):
     return model.step([Input(model.sequence(), tokens, all_logits=True)])[0]
 
