@@ -1,7 +1,10 @@
 #include "ie/ops.hpp"
 
+#include "ie/cuda.hpp"
+
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
+#include <math_constants.h>
 
 #include <limits>
 #include <stdexcept>
@@ -97,8 +100,11 @@ __global__ void rotate(float* x, int heads, int dim, int position, float theta) 
   const int half = dim / 2;
   if (pair >= heads * half) return;
   const int offset = (pair / half) * dim + pair % half;
-  float sine, cosine;
-  sincosf(position / powf(theta, static_cast<float>(pair % half) / half), &sine, &cosine);
+  const double angle = position * pow(static_cast<double>(theta),
+                                      -static_cast<double>(pair % half) / half);
+  double sine_precise, cosine_precise;
+  sincos(angle, &sine_precise, &cosine_precise);
+  const float sine = sine_precise, cosine = cosine_precise;
   const float a = x[offset], b = x[offset + half];
   x[offset] = a * cosine - b * sine;
   x[offset + half] = b * cosine + a * sine;
@@ -291,7 +297,7 @@ class CudaOps : public Ops {
     }
     if (x.empty()) return {};
     auto* out = output_.reserve(x.size());
-    rms_norm<<<x.size() / w.size(), threads>>>(a_.upload(x), b_.upload(w), out, w.size(), epsilon);
+    launch_rms_norm(a_.upload(x), b_.upload(w), out, x.size() / w.size(), w.size(), epsilon, nullptr);
     return download(out, x.size());
   }
 
@@ -349,6 +355,15 @@ class CudaOps : public Ops {
   Buffer<float> a_, b_, c_, output_, scores_;
 };
 }  // namespace
+
+void launch_rms_norm(const float* x, const float* weight, float* out,
+                     int rows, int cols, float epsilon, cudaStream_t stream) {
+  if (!x || !weight || !out || rows <= 0 || cols <= 0 || epsilon <= 0) {
+    throw std::invalid_argument("invalid device RMSNorm input");
+  }
+  rms_norm<<<rows, threads, 0, stream>>>(x, weight, out, cols, epsilon);
+  check(cudaGetLastError());
+}
 
 std::unique_ptr<Ops> make_cuda_ops() { return std::make_unique<CudaOps>(); }
 }  // namespace ie

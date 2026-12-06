@@ -2,6 +2,7 @@
 
 #include "ie/ops.hpp"
 
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 
@@ -11,8 +12,8 @@ class Model;
 
 class Sequence {
  public:
-  int length() const { return length_; }
-  std::size_t pages() const { return pages_.size(); }
+  int length() const { return length_.load(); }
+  std::size_t pages() const;
   std::size_t bytes() const;
 
  private:
@@ -24,7 +25,7 @@ class Sequence {
   void gather(int layer, int length, Floats& keys, Floats& values) const;
 
   std::shared_ptr<const int> owner_;
-  int length_ = 0;
+  std::atomic<int> length_{0};
   int page_size_, layers_, width_;
   std::vector<Floats> pages_;
 };

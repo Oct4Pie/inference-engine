@@ -141,7 +141,7 @@ void Ops::rope(std::span<float> row, int dim, int position, float theta) {
   }
   const int half = dim / 2;
   for (int i = 0; i < half; ++i) {
-    const float angle = position / std::pow(theta, static_cast<float>(i) / half);
+    const double angle = position * std::pow(static_cast<double>(theta), -static_cast<double>(i) / half);
     const float cosine = std::cos(angle);
     const float sine = std::sin(angle);
     for (std::size_t h = 0; h < row.size(); h += dim) {

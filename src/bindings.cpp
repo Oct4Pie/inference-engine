@@ -1,5 +1,9 @@
 #include "ie/model.hpp"
 
+#ifdef IE_CUDA
+#include "ie/cuda.hpp"
+#endif
+
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
@@ -19,6 +23,14 @@ py::array_t<float> as_array(ie::View values, std::vector<py::ssize_t> shape) {
 }
 
 PYBIND11_MODULE(_engine, module) {
+#ifdef IE_CUDA
+  module.def("_launch_rms_norm", [](std::uintptr_t x, std::uintptr_t w, std::uintptr_t out,
+                                     int rows, int cols, float eps, std::uintptr_t stream) {
+    ie::launch_rms_norm(reinterpret_cast<const float*>(x), reinterpret_cast<const float*>(w),
+                        reinterpret_cast<float*>(out), rows, cols, eps,
+                        reinterpret_cast<cudaStream_t>(stream));
+  });
+#endif
   py::class_<ie::Sequence, std::shared_ptr<ie::Sequence>>(module, "Sequence")
       .def_property_readonly("length", &ie::Sequence::length)
       .def_property_readonly("pages", &ie::Sequence::pages)

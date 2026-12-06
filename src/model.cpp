@@ -49,8 +49,13 @@ class Layer {
 Sequence::Sequence(std::shared_ptr<const int> owner, int page_size, int layers, int width)
     : owner_(std::move(owner)), page_size_(page_size), layers_(layers), width_(width) {}
 
+std::size_t Sequence::pages() const {
+  const int committed = length();
+  return committed ? 1 + (committed - 1) / page_size_ : 0;
+}
+
 std::size_t Sequence::bytes() const {
-  return pages_.size() * page_size_ * layers_ * width_ * 2 * sizeof(float);
+  return pages() * page_size_ * layers_ * width_ * 2 * sizeof(float);
 }
 
 void Sequence::prepare(int length) {
@@ -150,13 +155,13 @@ std::vector<Logits> Model::step(const std::vector<Input>& batch) {
   for (const auto& job : batch) {
     if (!job.sequence || job.sequence->owner_ != identity_ ||
         !seen.insert(job.sequence.get()).second || job.tokens.empty() ||
-        job.tokens.size() > static_cast<std::size_t>(context_ - job.sequence->length_) ||
+        job.tokens.size() > static_cast<std::size_t>(context_ - job.sequence->length()) ||
         job.tokens.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() - rows) ||
         std::any_of(job.tokens.begin(), job.tokens.end(), [this](int t) { return t < 0 || t >= vocab_; })) {
       throw std::invalid_argument("invalid sequence, tokens or context in batch");
     }
     starts.push_back(rows);
-    positions.push_back(job.sequence->length_);
+    positions.push_back(job.sequence->length());
     rows += static_cast<int>(job.tokens.size());
   }
   if (batch.empty()) return {};
