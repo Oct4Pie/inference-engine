@@ -33,7 +33,7 @@ Matrix::Matrix(int rows, int cols, Floats values, Format format, int group)
   }
   const int limit = format == Format::int8 ? 127 : 7;
   const int groups = 1 + (cols - 1) / group;
-  const std::size_t stride = format == Format::int8 ? cols : (cols + 1) / 2;
+  const std::size_t stride = format == Format::int8 ? cols : 1 + (cols - 1) / 2;
   packed_.resize(rows * stride);
   scales_.resize(static_cast<std::size_t>(rows) * groups);
   for (int r = 0; r < rows; ++r) {
@@ -42,8 +42,11 @@ Matrix::Matrix(int rows, int cols, Floats values, Format format, int group)
       const int start = g * group;
       const int end = start + std::min(group, cols - start);
       float peak = 0;
-      for (int i = start; i < end; ++i) peak = std::max(peak, std::abs(source[i]));
-      const float scale = peak == 0 ? 1 : peak / limit;
+      for (int i = start; i < end; ++i) {
+        if (!std::isfinite(source[i])) throw std::invalid_argument("non-finite quantized weight");
+        peak = std::max(peak, std::abs(source[i]));
+      }
+      const float scale = peak == 0 ? 1 : std::max(peak / limit, std::numeric_limits<float>::denorm_min());
       scales_[static_cast<std::size_t>(r) * groups + g] = scale;
       for (int i = start; i < end; ++i) {
         const int q = std::clamp(static_cast<int>(std::round(source[i] / scale)), -limit, limit);
@@ -67,7 +70,7 @@ void Matrix::row(int index, std::span<float> out) const {
     return;
   }
   const int groups = 1 + (cols_ - 1) / group_;
-  const std::size_t stride = format_ == Format::int8 ? cols_ : (cols_ + 1) / 2;
+  const std::size_t stride = format_ == Format::int8 ? cols_ : 1 + (cols_ - 1) / 2;
   const auto* data = packed_.data() + r * stride;
   for (int g = 0; g < groups; ++g) {
     const float scale = scales_[r * groups + g];

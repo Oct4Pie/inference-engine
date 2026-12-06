@@ -143,7 +143,7 @@ __global__ void quant_linear(const std::uint8_t* packed, const float* scales, co
   const int lane = threadIdx.x % warp;
   const int row = blockIdx.x * (threads / warp) + threadIdx.x / warp;
   if (row >= rows) return;
-  const int stride = int4 ? (cols + 1) / 2 : cols;
+  const int stride = int4 ? 1 + (cols - 1) / 2 : cols;
   const int groups = 1 + (cols - 1) / group;
   const auto* weights = packed + static_cast<std::size_t>(row) * stride;
   const auto* row_scales = scales + static_cast<std::size_t>(row) * groups;

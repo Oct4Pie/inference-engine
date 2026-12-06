@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 using ie::Floats;
@@ -22,6 +23,20 @@ TEST(Matrix, RaggedGroupsAndOddNibbleStride) {
   EXPECT_EQ(result, (Floats{1, -5, -5, 4}));
   EXPECT_THROW(matrix.row(2, decoded), std::invalid_argument);
   EXPECT_THROW(matrix.multiply(Floats{1}, 1), std::invalid_argument);
+}
+
+TEST(Matrix, QuantizationHandlesTinyWeightsAndRejectsNonFiniteValues) {
+  const auto tiny = std::numeric_limits<float>::denorm_min();
+  for (const auto format : {ie::Format::int8, ie::Format::int4}) {
+    const ie::Matrix matrix(1, 2, Floats{tiny, -tiny}, format, 2);
+    Floats decoded(2);
+    matrix.row(0, decoded);
+    EXPECT_EQ(decoded, (Floats{tiny, -tiny}));
+    EXPECT_THROW(ie::Matrix(1, 1, Floats{std::numeric_limits<float>::infinity()}, format, 1),
+                 std::invalid_argument);
+    EXPECT_THROW(ie::Matrix(1, 1, Floats{std::numeric_limits<float>::quiet_NaN()}, format, 1),
+                 std::invalid_argument);
+  }
 }
 
 TEST(Ops, StableSoftmaxAndCausalPrefix) {
