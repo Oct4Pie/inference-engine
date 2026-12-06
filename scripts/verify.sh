@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 uv sync --locked --python 3.12
+export PATH="$PWD/.venv/bin:$PATH"
 ./scripts/download-model.sh
 .venv/bin/ruff check python tests
 .venv/bin/ruff format --check python tests
