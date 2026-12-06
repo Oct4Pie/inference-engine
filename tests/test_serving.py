@@ -122,6 +122,22 @@ def test_eos_finishes_without_visible_token(native, tokenizer):
     assert reply["usage"]["completion_tokens"] == 1
 
 
+def test_sequence_allocation_failure_reaches_caller_and_worker_recovers(native, tokenizer):
+    class FailsOnce(FakeModel):
+        failed = False
+
+        def sequence(self):
+            if not self.failed:
+                self.failed = True
+                raise MemoryError("sequence allocation failed")
+            return super().sequence()
+
+    with TestClient(create_app(FailsOnce(native), tokenizer)) as client:
+        body = {"prompt": [1], "max_tokens": 1}
+        assert client.post("/v1/completions", json=body, timeout=5).status_code == 500
+        assert client.post("/v1/completions", json=body, timeout=5).status_code == 200
+
+
 def test_http_real_qwen_with_usage(native, tokenizer):
     with TestClient(create_app(native, tokenizer, prefill_chunk=2)) as client:
         body = {

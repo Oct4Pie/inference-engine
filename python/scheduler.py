@@ -119,7 +119,12 @@ class Scheduler:
         self._prune_waiting()
         while self.waiting and len(self.active) < self.max_batch:
             job = self.waiting.popleft()
-            job.state = self.model.sequence()
+            try:
+                job.state = self.model.sequence()
+            except Exception as error:
+                job.events.put_nowait(error)
+                job.cancelled = True
+                continue
             self.active.append(job)
 
     def _step(self, entries: list[tuple[Job, list[int], bool]]) -> list[int | None]:
