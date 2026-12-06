@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import logging
-import math
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,9 +12,8 @@ from uuid import uuid4
 import uvicorn
 from _engine import Model
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from scheduler import BusyError, Decoder, Result, Sampling, Scheduler
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -104,12 +102,11 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, error: RequestValidationError):
-        # A rejected input can still appear in the error detail. JSON cannot encode infinity or NaN.
-        detail = jsonable_encoder(
-            error.errors(),
-            custom_encoder={float: lambda value: value if math.isfinite(value) else str(value)},
+        # Invalid inputs can contain non-finite numbers, private text, or lone surrogates.
+        detail = [{key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()]
+        return Response(
+            json.dumps({"detail": detail}), status_code=422, media_type="application/json"
         )
-        return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/health")
     async def health():
@@ -124,6 +121,10 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
         if body.model != MODEL_ID:
             raise HTTPException(404, "unknown model")
         if isinstance(body.prompt, str):
+            try:
+                body.prompt.encode("utf-8")
+            except UnicodeEncodeError as error:
+                raise HTTPException(422, "prompt must be valid UTF-8") from error
             prompt = tokenizer.encode(body.prompt, add_special_tokens=False).ids
         else:
             prompt = body.prompt

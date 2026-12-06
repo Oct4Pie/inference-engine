@@ -155,7 +155,9 @@ def test_http_body_limit_counts_chunked_bytes_and_accepts_exact_limit(native, to
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
-                rejected = await client.post("/v1/completions", content=oversized(), headers=headers)
+                rejected = await client.post(
+                    "/v1/completions", content=oversized(), headers=headers
+                )
                 assert rejected.status_code == 413
                 assert fake.calls == 0
                 accepted = await client.post(
@@ -203,6 +205,26 @@ def test_nonfinite_sampling_input_returns_422(native, tokenizer, field):
         )
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        rb'{"prompt":"\ud800"}',
+        rb'{"prompt":[1],"\ud800":"private-text"}',
+        rb'{"prompt":[1],"unknown":"private-text"}',
+    ],
+)
+def test_validation_handles_lone_surrogates_without_echoing_payload(native, tokenizer, payload):
+    fake = FakeModel(native)
+    with TestClient(create_app(fake, tokenizer)) as client:
+        response = client.post(
+            "/v1/completions", content=payload, headers={"Content-Type": "application/json"}
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"]
+    assert "private-text" not in response.text
+    assert fake.calls == 0
 
 
 def test_in_flight_cancellation_releases_state_and_preserves_surviving_job(native):
