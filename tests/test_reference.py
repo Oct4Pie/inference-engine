@@ -16,7 +16,7 @@ BACKEND = os.getenv("IE_TEST_BACKEND", "cpu")
 def reference():
     torch.set_num_threads(4)
     return AutoModelForCausalLM.from_pretrained(
-        MODEL_DIR, local_files_only=True, torch_dtype=torch.float32, attn_implementation="eager"
+        MODEL_DIR, local_files_only=True, dtype=torch.float32, attn_implementation="eager"
     ).eval()
 
 
