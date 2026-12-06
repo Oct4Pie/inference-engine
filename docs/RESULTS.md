@@ -72,10 +72,40 @@ was 0.00002515. Every evaluated row had the same greedy token.
 Linux/arm64 Docker compiled the CUDA 12.8.93 C++ extension and Triton 3.5.1
 RMSNorm for SM80, SM89 and SM90. The container ran the host C++ tests.
 
-The local llama.cpp b10488 F32 conversion loaded and completed a
-32-prompt-token, nine-output-token CPU warmup. The server reported
-41.96 s for that request. I stopped the local FP32 cohort run after that
-diagnostic, so there is no controlled llama.cpp CPU throughput series.
+## llama.cpp on the same Mac
+
+I converted the same checkpoint to F32 GGUF and ran llama.cpp b10488
+on CPU. The client sent the same token IDs and verified 32 prompt
+tokens and nine output tokens per request. The server ran with Accelerate
+BLAS, eight CPU threads, F32 KV, memory mapping and thread polling
+disabled, and prefix caching disabled. The client used the same warmup
+and three measured repetitions per concurrency as the loopback native run.
+
+| Concurrent requests | Prefill plus first text tok/s | Decode cohort tok/s | Median TTFT ms | Max TTFT ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 38.2 | 1.9 | 1570.4 | 1570.4 |
+| 8 | 309.7 | 45.7 | 639.2 | 930.9 |
+| 32 | 442.1 | 111.3 | 1764.2 | 1768.7 |
+
+At concurrency 32, llama.cpp processed prompts 1.5× as fast and delivered
+about 2.1× the HTTP decode throughput of this engine. Median TTFT also
+favored llama.cpp at that concurrency, at 1.76 s versus 2.61 s. At
+concurrency 1 the native engine was much faster than this specific
+llama.cpp F32 CPU configuration. These rankings apply to the measured
+local server settings and precision.
+
+To reproduce the CPU comparator from the repository root:
+
+```bash
+./scripts/prepare-llama.sh cpu
+build-llama-cpu/bin/llama-server --model models/qwen2.5-0.5b-f32.gguf \
+  --port 8102 --n-gpu-layers 0 --ctx-size 8192 --parallel 32 \
+  --threads 8 --threads-batch 8 --poll 0 --poll-batch 0 --no-mmap \
+  --cache-ram 0 --cache-type-k f32 --cache-type-v f32
+# In another terminal
+PYTHONPATH=build:python .venv/bin/python -m bench_http --engine llama \
+  --url http://127.0.0.1:8102 --prompt 32 --output 9
+```
 
 ## GPU
 
