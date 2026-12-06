@@ -23,7 +23,7 @@ jobs:
       - name: Install Linux BLAS
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
-      - name: Lint, type-check and test Qwen on CPU
+      - name: Run the same CPU suite as a local checkout
         run: ./scripts/verify.sh
 
   cuda-compile:

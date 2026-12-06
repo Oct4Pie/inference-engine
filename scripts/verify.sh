@@ -8,7 +8,7 @@ uv sync --locked --python 3.12
 .venv/bin/mypy python
 for script in scripts/*.sh; do bash -n "$script"; done
 ./scripts/build.sh -DIE_TESTS=ON "$@"
-ctest --test-dir "${IE_BUILD_DIR:-build}" --output-on-failure
+ctest --test-dir "${IE_BUILD_DIR:-build}" --output-on-failure --no-tests=error
 export PYTHONPATH="${IE_BUILD_DIR:-build}:python"
 export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-8}"
 export OPENBLAS_NUM_THREADS="${IE_BLAS_THREADS:-8}"

@@ -38,14 +38,24 @@ packed CPU weights. This local server has no authentication.
 
 ## Verify and benchmark
 
+Run the full CPU suite from a fresh clone with the same command used by
+CI. It installs the locked Python dependencies, verifies the public
+checkpoint and starts and stops its own loopback test server.
+
 ```bash
 ./scripts/verify.sh
+```
+
+The benchmark and Docker CUDA compile check are separate commands.
+
+```bash
 ./scripts/bench-local.sh
 ./scripts/cuda-compile.sh
 ```
 
 AI coding agents built this project. Verification uses GoogleTest,
-independent PyTorch/Hugging Face comparisons, scheduler and HTTP tests,
+independent PyTorch/Hugging Face comparisons, generated decoder state cases,
+scheduler and HTTP tests,
 lint, type checks, and a Linux/arm64 Docker build of the CUDA extension
 and Triton kernel. The Apple Silicon CPU path was tested with the full
 checkpoint. CUDA and Triton device runs require NVIDIA hardware.
