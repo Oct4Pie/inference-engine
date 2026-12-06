@@ -134,10 +134,19 @@ def test_sequence_allocation_failure_reaches_caller_and_worker_recovers(native, 
                 raise MemoryError("sequence allocation failed")
             return super().sequence()
 
-    with TestClient(create_app(FailsOnce(native), tokenizer)) as client:
-        body = {"prompt": [1], "max_tokens": 1}
-        assert client.post("/v1/completions", json=body, timeout=5).status_code == 500
-        assert client.post("/v1/completions", json=body, timeout=5).status_code == 200
+    async def run():
+        app = create_app(FailsOnce(native), tokenizer)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                body = {"prompt": [1], "max_tokens": 1}
+                failed = await asyncio.wait_for(client.post("/v1/completions", json=body), 5)
+                assert failed.status_code == 500
+                recovered = await asyncio.wait_for(client.post("/v1/completions", json=body), 5)
+                assert recovered.status_code == 200
+
+    asyncio.run(run())
 
 
 def test_http_body_limit_counts_chunked_bytes_and_accepts_exact_limit(native, tokenizer):
