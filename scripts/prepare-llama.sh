@@ -8,6 +8,7 @@ case "$mode" in
   *) echo "Usage: $0 [cpu|cuda]" >&2; exit 2 ;;
 esac
 tag=b10488
+revision=9d77fa17254e1dee4b9e92504c91611a60b1359f
 mkdir -p deps
 source_dir="deps/llama.cpp-$tag"
 if [[ ! -f "$source_dir/CMakeLists.txt" ]]; then
@@ -15,7 +16,8 @@ if [[ ! -f "$source_dir/CMakeLists.txt" ]]; then
     -o "deps/llama-$tag.tar.gz"
   tar -xzf "deps/llama-$tag.tar.gz" -C deps
 fi
-uv sync --inexact --locked --python 3.12
+uv sync --inexact --locked --python 3.12 --managed-python
+export PATH="$PWD/.venv/bin:$PATH"
 ./scripts/download-model.sh
 uv pip install --python .venv/bin/python --target deps/llama-python sentencepiece==0.2.0 protobuf==4.25.8
 gguf="models/qwen2.5-0.5b-$precision.gguf"
@@ -27,6 +29,7 @@ if [[ ! -s "$gguf" ]]; then
 fi
 build_dir="${IE_LLAMA_BUILD_DIR:-build-llama-$mode}"
 cmake -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+  -DLLAMA_BUILD_NUMBER="${tag#b}" -DLLAMA_BUILD_COMMIT="$revision" \
   -DGGML_CUDA="$cuda" -DGGML_METAL=OFF -DGGML_BLAS=ON -DLLAMA_CURL=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
 cmake --build "$build_dir" --target llama-server --parallel "${IE_JOBS:-8}"
