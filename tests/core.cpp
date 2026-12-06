@@ -55,3 +55,25 @@ TEST(SafeTensors, ReadsBfloatAndRejectsInvalidRanges) {
   EXPECT_THROW(file.read("bad", {2}), std::runtime_error);
   std::filesystem::remove(path);
 }
+
+TEST(SafeTensors, RejectsFractionalMetadataBeforeReadingPayload) {
+  const auto path = std::filesystem::current_path() / "test-safetensors-fractional.bin";
+  const std::string header = R"({
+    "shape":{"dtype":"F32","shape":[1.0],"data_offsets":[0,4]},
+    "offsets":{"dtype":"F32","shape":[1],"data_offsets":[0.5,4.5]}
+  })";
+  {
+    std::ofstream output(path, std::ios::binary);
+    const std::uint64_t size = header.size();
+    const float value = 3.0f;
+    output.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    output << header;
+    output.write(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+  {
+    const ie::SafeTensors file(path);
+    EXPECT_THROW(file.read("shape", {1}), std::runtime_error);
+    EXPECT_THROW(file.read("offsets", {1}), std::runtime_error);
+  }
+  std::filesystem::remove(path);
+}

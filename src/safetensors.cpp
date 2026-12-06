@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <stdexcept>
@@ -47,16 +48,28 @@ SafeTensors::~SafeTensors() {
 
 Floats SafeTensors::read(const std::string& name, std::initializer_list<int> expected) const {
   const auto& entry = header_.at(name);
-  if (entry.at("shape") != nlohmann::json(expected)) throw std::runtime_error("unexpected shape: " + name);
-  const auto offsets = entry.at("data_offsets").get<std::vector<std::int64_t>>();
+  const auto& shape = entry.at("shape");
+  if (shape != nlohmann::json(expected) ||
+      !std::all_of(shape.begin(), shape.end(), [](const auto& extent) {
+        return extent.is_number_integer();
+      })) {
+    throw std::runtime_error("unexpected shape: " + name);
+  }
+  const auto& offsets = entry.at("data_offsets");
+  if (!offsets.is_array() || offsets.size() != 2 ||
+      !offsets[0].is_number_integer() || !offsets[1].is_number_integer()) {
+    throw std::runtime_error("invalid tensor offsets: " + name);
+  }
+  const auto start = offsets[0].get<std::uint64_t>();
+  const auto end = offsets[1].get<std::uint64_t>();
   const auto dtype = entry.at("dtype").get<std::string>();
   if (dtype != "F32" && dtype != "BF16") throw std::runtime_error("unsupported dtype: " + dtype);
   const std::size_t stride = dtype == "F32" ? 4 : 2;
-  if (offsets.size() != 2 || offsets[0] < 0 || offsets[1] < offsets[0] ||
-      static_cast<std::uint64_t>(offsets[1]) > size_ - data_offset_) {
+  // Negative offsets convert to values larger than any mapped file.
+  if (start > end || end > size_ - data_offset_) {
     throw std::runtime_error("invalid tensor offsets: " + name);
   }
-  const auto bytes = static_cast<std::size_t>(offsets[1] - offsets[0]);
+  const auto bytes = static_cast<std::size_t>(end - start);
   std::size_t count = 1;
   for (int extent : expected) {
     if (extent <= 0 || count > bytes / stride / extent) {
@@ -65,7 +78,7 @@ Floats SafeTensors::read(const std::string& name, std::initializer_list<int> exp
     count *= extent;
   }
   if (count * stride != bytes) throw std::runtime_error("invalid tensor length: " + name);
-  const auto* source = mapping_ + data_offset_ + offsets[0];
+  const auto* source = mapping_ + data_offset_ + start;
   Floats out(count);
   if (dtype == "F32") {
     std::memcpy(out.data(), source, bytes);
