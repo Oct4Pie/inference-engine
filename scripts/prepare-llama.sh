@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode="${1:-cpu}"
+case "$mode" in
+  cpu) cuda=OFF; precision=f32 ;;
+  cuda) cuda=ON; precision=bf16 ;;
+  *) echo "Usage: $0 [cpu|cuda]" >&2; exit 2 ;;
+esac
+tag=b10488
+mkdir -p deps
+source_dir="deps/llama.cpp-$tag"
+if [[ ! -f "$source_dir/CMakeLists.txt" ]]; then
+  curl -qfLSs --retry 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$tag" \
+    -o "deps/llama-$tag.tar.gz"
+  tar -xzf "deps/llama-$tag.tar.gz" -C deps
+fi
+uv sync --inexact --locked --python 3.12
+./scripts/download-model.sh
+uv pip install --python .venv/bin/python --target deps/llama-python sentencepiece==0.2.0 protobuf==4.25.8
+gguf="models/qwen2.5-0.5b-$precision.gguf"
+if [[ ! -s "$gguf" ]]; then
+  PYTHONPATH=deps/llama-python HF_HUB_OFFLINE=1 \
+    .venv/bin/python "$source_dir/convert_hf_to_gguf.py" models/qwen2.5-0.5b \
+    --outtype "$precision" --outfile "$gguf.part"
+  mv "$gguf.part" "$gguf"
+fi
+build_dir="${IE_LLAMA_BUILD_DIR:-build-llama-$mode}"
+cmake -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_CUDA="$cuda" -DGGML_METAL=OFF -DGGML_BLAS=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF
+cmake --build "$build_dir" --target llama-server --parallel "${IE_JOBS:-8}"
