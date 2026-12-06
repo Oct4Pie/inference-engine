@@ -95,6 +95,8 @@ class Scheduler:
         self.closing = False
 
     def submit(self, prompt: list[int], limit: int, settings: Sampling) -> Job:
+        if not self.closing and len(self.waiting) >= self.max_pending:
+            self._prune_waiting()
         if self.closing or len(self.waiting) >= self.max_pending:
             raise BusyError("inference queue is full or shutting down")
         job = Job(prompt, limit, settings)
@@ -106,12 +108,15 @@ class Scheduler:
         self.closing = True
         self.wake.set()
 
+    def _prune_waiting(self) -> None:
+        self.waiting = deque(job for job in self.waiting if not job.cancelled)
+
     def _admit(self) -> None:
         for job in self.active:
             if job.cancelled:
                 job.state = None
         self.active = deque(job for job in self.active if not job.cancelled)
-        self.waiting = deque(job for job in self.waiting if not job.cancelled)
+        self._prune_waiting()
         while self.waiting and len(self.active) < self.max_batch:
             job = self.waiting.popleft()
             job.state = self.model.sequence()
