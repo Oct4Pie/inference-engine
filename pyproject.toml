@@ -10,10 +10,13 @@ dependencies = [
 ]
 
 [dependency-groups]
+build = [
+  "pybind11==2.13.6",
+]
 dev = [
+  {include-group = "build"},
   "cmake>=3.22",
   "httpx==0.28.1",
-  "pybind11==2.13.6",
   "pytest==8.4.1",
   "ruff==0.12.7",
   "torch==2.7.1",

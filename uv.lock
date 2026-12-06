@@ -3,8 +3,8 @@ revision = 5
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'linux'",
-    "python_full_version < '3.12' and sys_platform == 'linux'",
     "python_full_version >= '3.12' and sys_platform != 'linux'",
+    "python_full_version < '3.12' and sys_platform == 'linux'",
     "python_full_version < '3.12' and sys_platform != 'linux'",
 ]
 
@@ -627,6 +627,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+build = [
+    { name = "pybind11" },
+]
 dev = [
     { name = "cmake" },
     { name = "httpx" },
@@ -647,6 +650,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+build = [{ name = "pybind11", specifier = "==2.13.6" }]
 dev = [
     { name = "cmake", specifier = ">=3.22" },
     { name = "httpx", specifier = "==0.28.1" },
