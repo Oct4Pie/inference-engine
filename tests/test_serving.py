@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import httpx
 import numpy as np
@@ -13,6 +14,7 @@ from bench_http import complete
 from fastapi.testclient import TestClient
 from scheduler import BusyError, Result, Sampling, Scheduler, sample
 from server import MAX_COMPLETION_BYTES, create_app
+from starlette.requests import ClientDisconnect
 from tokenizers import Tokenizer
 
 
@@ -432,9 +434,8 @@ def test_sse_buffers_split_utf8_until_a_complete_character(native, tokenizer):
     assert usage["usage"]["completion_tokens"] == len(tokens)
 
 
-@pytest.fixture
-def live_url(native, tokenizer):
-    app = create_app(native, tokenizer, max_batch=2, token_budget=4, prefill_chunk=2)
+@contextmanager
+def live_server(app):
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -453,6 +454,84 @@ def live_url(native, tokenizer):
             server.should_exit = True
             worker.join(timeout=10)
             assert not worker.is_alive(), "Uvicorn did not shut down"
+
+
+@pytest.fixture
+def live_url(native, tokenizer):
+    app = create_app(native, tokenizer, max_batch=2, token_budget=4, prefill_chunk=2)
+    with live_server(app) as url:
+        yield url
+
+
+def test_failed_sse_headers_cancel_job_before_generator_starts(native, tokenizer, monkeypatch):
+    async def run():
+        app = create_app(FakeModel(native), tokenizer)
+        async with app.router.lifespan_context(app):
+            scheduler = app.state.scheduler
+            submit = scheduler.submit
+            jobs = []
+
+            def capture(*args):
+                job = submit(*args)
+                jobs.append(job)
+                return job
+
+            monkeypatch.setattr(scheduler, "submit", capture)
+            scope = {
+                "type": "http",
+                "asgi": {"spec_version": "2.4"},
+                "http_version": "1.1",
+                "method": "POST",
+                "path": "/v1/completions",
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/json")],
+            }
+
+            async def receive():
+                return {"type": "http.request", "body": b'{"prompt":[1],"stream":true}'}
+
+            async def send(message):
+                assert message["type"] == "http.response.start"
+                raise BrokenPipeError
+
+            with pytest.raises(ClientDisconnect):
+                await app(scope, receive, send)
+            assert len(jobs) == 1 and jobs[0].cancelled
+            assert jobs[0].generated == 0
+
+    asyncio.run(run())
+
+
+def test_disconnected_socket_releases_batch_slot(native, tokenizer):
+    started, resume = threading.Event(), threading.Event()
+    fake = FakeModel(native, started=started, resume=resume)
+    app = create_app(fake, tokenizer, max_batch=1, token_budget=1)
+    with live_server(app) as url:
+        try:
+            host, port = url.removeprefix("http://").split(":")
+            # Keep a stream open while the decoder is gated, then close its real TCP socket.
+            body = b'{"prompt":[1],"max_tokens":60,"stream":true}'
+            with socket.create_connection((host, int(port)), timeout=5) as peer:
+                headers = (
+                    f"POST /v1/completions HTTP/1.1\r\nHost: {host}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+                )
+                peer.sendall(headers.encode("ascii") + body)
+                assert started.wait(timeout=5)
+                with peer.makefile("rb") as reply:
+                    assert b"200 OK" in reply.readline()
+                job = app.state.scheduler.active[0]
+            deadline = time.monotonic() + 5
+            while not job.cancelled and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert job.cancelled
+        finally:
+            resume.set()
+        with httpx.Client(base_url=url, trust_env=False, timeout=5) as client:
+            response = client.post("/v1/completions", json={"prompt": [1], "max_tokens": 1})
+        assert response.status_code == 200
+        assert job.state is None
+        assert fake.calls == 2
 
 
 def test_concurrent_real_http_streams_match_each_requests_own_completion(live_url, tokenizer):

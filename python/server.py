@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -15,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
-from scheduler import BusyError, Decoder, Result, Sampling, Scheduler
+from scheduler import BusyError, Decoder, Job, Result, Sampling, Scheduler
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
@@ -65,6 +66,22 @@ class CompletionBodyLimit:
             return {"type": "http.request", "body": payload}
 
         await self.app(scope, replay, send)
+
+
+class CompletionStream(StreamingResponse):
+    def __init__(self, events: AsyncIterator[str], job: Job):
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+        self.job = job
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.job.cancelled = True
 
 
 class StreamOptions(BaseModel):
@@ -210,14 +227,8 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
                     )
                     yield f"data: {payload}\n\n"
                     yield "data: [DONE]\n\n"
-                finally:
-                    job.cancelled = True
 
-            return StreamingResponse(
-                stream(),
-                media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
+            return CompletionStream(stream(), job)
 
         ids = []
         try:
