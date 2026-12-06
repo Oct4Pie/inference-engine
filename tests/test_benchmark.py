@@ -10,7 +10,7 @@ import pytest
 from bench_http import Sample, complete, decode_cohort_rate
 
 
-def test_comparator_checks_download_before_extracting(tmp_path):
+def test_comparator_checks_archive(tmp_path):
     scripts = tmp_path / "scripts"
     commands = tmp_path / "bin"
     scripts.mkdir()
@@ -40,7 +40,7 @@ def test_comparator_checks_download_before_extracting(tmp_path):
 
 
 @pytest.mark.parametrize("engine", ["llama", "vllm"])
-def test_http_benchmark_validates_exact_counts(engine):
+def test_benchmark_checks_token_counts(engine):
     async def run(output):
         def response(request):
             body = json.loads(request.content)
@@ -58,7 +58,10 @@ def test_http_benchmark_validates_exact_counts(engine):
                 assert body["stream_options"]["include_usage"]
                 chunks = [
                     {"choices": [{"text": "Test"}]},
-                    {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
+                    {
+                        "choices": [],
+                        "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+                    },
                 ]
             data = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks)
             return httpx.Response(
@@ -68,7 +71,9 @@ def test_http_benchmark_validates_exact_counts(engine):
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(response), base_url="http://benchmark.test"
         ) as client:
-            return await complete(client, engine, [9, 10, 11, 12], output, "qwen2.5-0.5b")
+            return await complete(
+                client, engine, [9, 10, 11, 12], output, "qwen2.5-0.5b"
+            )
 
     observed = asyncio.run(run(2))
     assert observed.first <= observed.last
@@ -77,7 +82,7 @@ def test_http_benchmark_validates_exact_counts(engine):
 
 
 @pytest.mark.parametrize("engine", ["native", "vllm"])
-def test_http_benchmark_rejects_stream_without_done(engine):
+def test_benchmark_requires_done(engine):
     async def run():
         chunks = [
             {"choices": [{"text": "First"}]},
@@ -91,11 +96,13 @@ def test_http_benchmark_rejects_stream_without_done(engine):
         ) as client:
             return await complete(client, engine, [9, 10, 11, 12], 2, "qwen2.5-0.5b")
 
-    with pytest.raises(RuntimeError, match=rf"{engine}: response ended before \[DONE\]"):
+    with pytest.raises(
+        RuntimeError, match=rf"{engine}: response ended before \[DONE\]"
+    ):
         asyncio.run(run())
 
 
-def test_decode_rate_requires_a_measurable_text_interval():
+def test_decode_rate_requires_interval():
     with pytest.raises(RuntimeError, match="nonzero interval"):
         decode_cohort_rate([Sample(1.0, 1.0)], output=3)
     assert decode_cohort_rate([Sample(1.0, 2.0), Sample(1.5, 3.0)], output=3) == 2.0

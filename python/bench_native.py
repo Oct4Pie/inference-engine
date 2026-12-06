@@ -36,7 +36,10 @@ def run_cohort(model: Model, ids: list[list[int]], output: int) -> dict[str, flo
     first_sample = time.perf_counter()
     for _ in range(output - 1):
         logits = model.step(
-            [Input(state, [token]) for state, token in zip(states, next_tokens, strict=True)]
+            [
+                Input(state, [token])
+                for state, token in zip(states, next_tokens, strict=True)
+            ]
         )
         next_tokens = [int(row[0].argmax()) for row in logits]
     end = time.perf_counter()
@@ -81,7 +84,11 @@ def main() -> None:
     if min(args.batch) < 1 or args.output < 2 or min(args.prompt, args.repeats) < 1:
         parser.error("positive sizes required, output must be at least two")
     model = Model(
-        str(args.model_dir), args.backend, args.format, args.group, tiled=args.attention == "tiled"
+        str(args.model_dir),
+        args.backend,
+        args.format,
+        args.group,
+        tiled=args.attention == "tiled",
     )
     tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
     result: dict[str, object] = {
@@ -112,7 +119,9 @@ def main() -> None:
         )
     result["rows"] = rows
     if args.corpus:
-        result["perplexity"], result["corpus_targets"] = perplexity(model, tokenizer, args.corpus)
+        result["perplexity"], result["corpus_targets"] = perplexity(
+            model, tokenizer, args.corpus
+        )
     print(json.dumps(result, indent=2))
 
 

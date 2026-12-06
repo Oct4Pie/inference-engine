@@ -24,7 +24,6 @@ class FakeModel:
     eos = 0
 
     def sequence(self):
-        # Use native sequence instances to exercise the binding boundary.
         return self.native.sequence()
 
     def step(self, inputs):
@@ -57,7 +56,7 @@ def tokenizer():
     return Tokenizer.from_file("models/qwen2.5-0.5b/tokenizer.json")
 
 
-def test_sampling_is_seeded_and_respects_nucleus():
+def test_seeded_nucleus_sampling():
     logits = np.array([10.0, 0.0, -3.0])
     settings = Sampling(temperature=0.8, top_p=0.25)
     assert sample(logits, settings, np.random.default_rng(7)) == 0
@@ -70,7 +69,7 @@ def test_sampling_is_seeded_and_respects_nucleus():
     assert len(set(expected)) > 1
 
 
-def test_new_request_admitted_while_first_is_decoding(native):
+def test_admits_during_decode(native):
     async def run():
         started, resume = threading.Event(), threading.Event()
         fake = FakeModel(native, started=started, resume=resume)
@@ -105,26 +104,38 @@ def test_http_completions_and_sse_agree(native, tokenizer):
         completion = response.json()
         assert completion["usage"]["total_tokens"] == 5
         assert completion["choices"][0]["finish_reason"] == "length"
-        with client.stream("POST", "/v1/completions", json={**body, "stream": True}) as stream:
+        with client.stream(
+            "POST", "/v1/completions", json={**body, "stream": True}
+        ) as stream:
             assert stream.status_code == 200
             data = [line.removeprefix("data: ") for line in stream.iter_lines() if line]
         assert data[-1] == "[DONE]"
         choices = [json.loads(message)["choices"][0] for message in data[:-1]]
-        assert "".join(item["text"] for item in choices) == completion["choices"][0]["text"]
+        assert (
+            "".join(item["text"] for item in choices)
+            == completion["choices"][0]["text"]
+        )
         assert choices[-1]["finish_reason"] == "length"
         assert client.post("/v1/completions", json={"prompt": [17]}).status_code == 422
-        assert client.post("/v1/completions", json={"prompt": [2], "model": "x"}).status_code == 404
+        assert (
+            client.post(
+                "/v1/completions", json={"prompt": [2], "model": "x"}
+            ).status_code
+            == 404
+        )
 
 
 def test_eos_finishes_without_visible_token(native, tokenizer):
     with TestClient(create_app(FakeModel(native, token=0), tokenizer)) as client:
-        reply = client.post("/v1/completions", json={"prompt": [3], "max_tokens": 2}).json()
+        reply = client.post(
+            "/v1/completions", json={"prompt": [3], "max_tokens": 2}
+        ).json()
     assert reply["choices"][0]["text"] == ""
     assert reply["choices"][0]["finish_reason"] == "stop"
     assert reply["usage"]["completion_tokens"] == 1
 
 
-def test_sequence_allocation_failure_reaches_caller_and_worker_recovers(native, tokenizer):
+def test_recovers_from_sequence_allocation_failure(native, tokenizer):
     class FailsOnce(FakeModel):
         failed = False
 
@@ -141,15 +152,19 @@ def test_sequence_allocation_failure_reaches_caller_and_worker_recovers(native, 
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
                 body = {"prompt": [1], "max_tokens": 1}
-                failed = await asyncio.wait_for(client.post("/v1/completions", json=body), 5)
+                failed = await asyncio.wait_for(
+                    client.post("/v1/completions", json=body), 5
+                )
                 assert failed.status_code == 500
-                recovered = await asyncio.wait_for(client.post("/v1/completions", json=body), 5)
+                recovered = await asyncio.wait_for(
+                    client.post("/v1/completions", json=body), 5
+                )
                 assert recovered.status_code == 200
 
     asyncio.run(run())
 
 
-def test_http_body_limit_counts_chunked_bytes_and_accepts_exact_limit(native, tokenizer):
+def test_chunked_body_limit(native, tokenizer):
     fake = FakeModel(native)
     headers = {"Content-Type": "application/json"}
     body = b'{"prompt":[1],"max_tokens":1}'
@@ -226,11 +241,13 @@ def test_nonfinite_sampling_input_returns_422(native, tokenizer, field):
         rb'{"prompt":[1],"unknown":"private-text"}',
     ],
 )
-def test_validation_handles_lone_surrogates_without_echoing_payload(native, tokenizer, payload):
+def test_validation_hides_bad_input(native, tokenizer, payload):
     fake = FakeModel(native)
     with TestClient(create_app(fake, tokenizer)) as client:
         response = client.post(
-            "/v1/completions", content=payload, headers={"Content-Type": "application/json"}
+            "/v1/completions",
+            content=payload,
+            headers={"Content-Type": "application/json"},
         )
     assert response.status_code == 422
     assert response.json()["detail"]
@@ -238,7 +255,7 @@ def test_validation_handles_lone_surrogates_without_echoing_payload(native, toke
     assert fake.calls == 0
 
 
-def test_in_flight_cancellation_releases_state_and_preserves_surviving_job(native):
+def test_cancel_during_decode(native):
     async def run():
         started, resume = threading.Event(), threading.Event()
         model = FakeModel(native, started=started, resume=resume)
@@ -252,7 +269,9 @@ def test_in_flight_cancellation_releases_state_and_preserves_surviving_job(nativ
             cancelled.cancelled = True
             resume.set()
             assert await asyncio.wait_for(survivor.events.get(), 5) == Result(1)
-            assert await asyncio.wait_for(survivor.events.get(), 5) == Result(1, "length")
+            assert await asyncio.wait_for(survivor.events.get(), 5) == Result(
+                1, "length"
+            )
             assert cancelled.state is None
             assert cancelled.events.empty()
             assert survivor.state is None
@@ -272,7 +291,7 @@ class FailsFirstStep(FakeModel):
         return rows
 
 
-def test_failed_batch_releases_all_states_and_next_request_runs(native):
+def test_recovers_from_failed_batch(native):
     async def run():
         started, resume = threading.Event(), threading.Event()
         model = FailsFirstStep(native, started=started, resume=resume)
@@ -300,7 +319,7 @@ def test_failed_batch_releases_all_states_and_next_request_runs(native):
     asyncio.run(run())
 
 
-def test_shutdown_is_idempotent_and_releases_active_and_waiting_jobs(native):
+def test_shutdown_releases_jobs(native):
     async def run():
         started, resume = threading.Event(), threading.Event()
         scheduler = Scheduler(
@@ -331,7 +350,7 @@ def test_shutdown_is_idempotent_and_releases_active_and_waiting_jobs(native):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_decoder_failure_has_public_error_and_server_recovers(native, tokenizer, stream):
+def test_http_recovers_from_decoder_failure(native, tokenizer, stream):
     model = FailsFirstStep(native)
     with TestClient(create_app(model, tokenizer, max_batch=1)) as client:
         response = client.post(
@@ -340,7 +359,11 @@ def test_decoder_failure_has_public_error_and_server_recovers(native, tokenizer,
         assert "injected decoder failure" not in response.text
         if stream:
             assert response.status_code == 200
-            events = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+            events = [
+                line[6:]
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            ]
             assert events[-1] == "[DONE]"
             assert [json.loads(event) for event in events[:-1]] == [
                 {"error": {"message": "inference failed", "type": "server_error"}}
@@ -354,7 +377,7 @@ def test_decoder_failure_has_public_error_and_server_recovers(native, tokenizer,
         assert retry.json()["usage"]["completion_tokens"] == 1
 
 
-def test_http_queue_rejects_overload_then_accepts_after_drain(native, tokenizer):
+def test_queue_recovers_from_overload(native, tokenizer):
     started, resume = threading.Event(), threading.Event()
     model = FakeModel(native, started=started, resume=resume)
     app = create_app(model, tokenizer, max_batch=1, max_pending=1)
@@ -390,7 +413,7 @@ def test_http_queue_rejects_overload_then_accepts_after_drain(native, tokenizer)
         {"prompt": [1], "stream_options": {"usage": True}},
     ],
 )
-def test_invalid_completion_never_reaches_decoder(native, tokenizer, body):
+def test_rejects_invalid_completion(native, tokenizer, body):
     model = FakeModel(native)
     with TestClient(create_app(model, tokenizer)) as client:
         response = client.post("/v1/completions", json=body)
@@ -398,21 +421,28 @@ def test_invalid_completion_never_reaches_decoder(native, tokenizer, body):
     assert model.calls == 0
 
 
-def test_http_accepts_exact_context_and_rejects_one_token_over(native, tokenizer):
+def test_context_boundary(native, tokenizer):
     model = FakeModel(native)
     with TestClient(create_app(model, tokenizer, prefill_chunk=64)) as client:
         exact = client.post(
             "/v1/completions",
-            json={"prompt": [2] * 63, "max_tokens": 1, "temperature": 2, "seed": 2**64 - 1},
+            json={
+                "prompt": [2] * 63,
+                "max_tokens": 1,
+                "temperature": 2,
+                "seed": 2**64 - 1,
+            },
         )
         assert exact.status_code == 200
         assert exact.json()["usage"]["total_tokens"] == model.context
-        over = client.post("/v1/completions", json={"prompt": [2] * 63, "max_tokens": 2})
+        over = client.post(
+            "/v1/completions", json={"prompt": [2] * 63, "max_tokens": 2}
+        )
         assert over.status_code == 422
         assert model.calls == 1
 
 
-def test_sse_buffers_split_utf8_until_a_complete_character(native, tokenizer):
+def test_sse_buffers_partial_utf8(native, tokenizer):
     text = "𐍈"
     tokens = tokenizer.encode(text, add_special_tokens=False).ids
     assert len(tokens) > 1
@@ -434,7 +464,9 @@ def test_sse_buffers_split_utf8_until_a_complete_character(native, tokenizer):
     with TestClient(create_app(ScriptedTokens(native), tokenizer)) as client:
         response = client.post("/v1/completions", json=body)
     assert response.status_code == 200
-    events = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+    events = [
+        line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+    ]
     assert events[-1] == "[DONE]"
     first, finished, usage = map(json.loads, events[:-1])
     assert first["choices"][0]["text"] == text
@@ -449,12 +481,18 @@ def live_server(app):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker = threading.Thread(
+            target=server.run, kwargs={"sockets": [listener]}, daemon=True
+        )
         worker.start()
         try:
             deadline = time.monotonic() + 10
             with httpx.Client(base_url=url, trust_env=False, timeout=0.5) as client:
-                while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                while (
+                    not server.started
+                    and worker.is_alive()
+                    and time.monotonic() < deadline
+                ):
                     time.sleep(0.01)
                 assert server.started, "Uvicorn did not start"
                 assert client.get("/health").json() == {"status": "ready"}
@@ -472,7 +510,7 @@ def live_url(native, tokenizer):
         yield url
 
 
-def test_failed_sse_headers_cancel_job_before_generator_starts(native, tokenizer, monkeypatch):
+def test_failed_sse_headers_cancel_job(native, tokenizer, monkeypatch):
     async def run():
         app = create_app(FakeModel(native), tokenizer)
         async with app.router.lifespan_context(app):
@@ -518,7 +556,6 @@ def test_disconnected_socket_releases_batch_slot(native, tokenizer):
     with live_server(app) as url:
         try:
             host, port = url.removeprefix("http://").split(":")
-            # Keep a stream open while the decoder is gated, then close its real TCP socket.
             body = b'{"prompt":[1],"max_tokens":60,"stream":true}'
             with socket.create_connection((host, int(port)), timeout=5) as peer:
                 headers = (
@@ -537,17 +574,21 @@ def test_disconnected_socket_releases_batch_slot(native, tokenizer):
         finally:
             resume.set()
         with httpx.Client(base_url=url, trust_env=False, timeout=5) as client:
-            response = client.post("/v1/completions", json={"prompt": [1], "max_tokens": 1})
+            response = client.post(
+                "/v1/completions", json={"prompt": [1], "max_tokens": 1}
+            )
         assert response.status_code == 200
         assert job.state is None
         assert fake.calls == 2
 
 
-def test_concurrent_real_http_streams_match_each_requests_own_completion(live_url, tokenizer):
+def test_concurrent_streams_match_isolated_requests(live_url, tokenizer):
     async def run():
         path = "/v1/completions"
         prompts = ["The capital of France is", "The opposite of hot is"]
-        async with httpx.AsyncClient(base_url=live_url, trust_env=False, timeout=10) as client:
+        async with httpx.AsyncClient(
+            base_url=live_url, trust_env=False, timeout=10
+        ) as client:
             bodies = [
                 {
                     "prompt": prompt,
@@ -564,10 +605,11 @@ def test_concurrent_real_http_streams_match_each_requests_own_completion(live_ur
                 response = await client.post(path, json=body)
                 response.raise_for_status()
                 isolated.append(response.json())
-            assert isolated[0]["choices"][0]["text"] != isolated[1]["choices"][0]["text"]
+            assert (
+                isolated[0]["choices"][0]["text"] != isolated[1]["choices"][0]["text"]
+            )
 
             async def stream_from_token_ids(index):
-                # Send the same prompt as raw IDs so this also checks tokenization parity.
                 ids = tokenizer.encode(prompts[index], add_special_tokens=False).ids
                 body = {
                     **bodies[index],
@@ -577,7 +619,9 @@ def test_concurrent_real_http_streams_match_each_requests_own_completion(live_ur
                 }
                 async with client.stream("POST", path, json=body) as response:
                     response.raise_for_status()
-                    assert response.headers["content-type"].startswith("text/event-stream")
+                    assert response.headers["content-type"].startswith(
+                        "text/event-stream"
+                    )
                     events = [
                         line[6:]
                         async for line in response.aiter_lines()
@@ -596,7 +640,9 @@ def test_concurrent_real_http_streams_match_each_requests_own_completion(live_ur
                 assert {p["id"] for p in packets} == {packets[-1]["id"]}
                 return packets[-1]["id"]
 
-            first, second = await asyncio.gather(*(stream_from_token_ids(i) for i in range(2)))
+            first, second = await asyncio.gather(
+                *(stream_from_token_ids(i) for i in range(2))
+            )
             assert len({first, second, *(row["id"] for row in isolated)}) == 4
             ids = tokenizer.encode(prompts[0], add_special_tokens=False).ids
             observed = await complete(client, "native", ids, 4, "qwen2.5-0.5b")
@@ -605,7 +651,7 @@ def test_concurrent_real_http_streams_match_each_requests_own_completion(live_ur
     asyncio.run(run())
 
 
-def test_scheduler_reserves_decode_budget_and_rotates_prefill_priority(native):
+def test_decode_budget_and_prefill_rotation(native):
     class RecordingScheduler(Scheduler):
         def __init__(self):
             super().__init__(FakeModel(native), max_batch=3, token_budget=5)

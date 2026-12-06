@@ -45,15 +45,15 @@ class CompletionBodyLimit:
                 return
             chunk = message.get("body", b"")
             if len(body) + len(chunk) > MAX_COMPLETION_BYTES:
-                await JSONResponse(status_code=413, content={"detail": "request body too large"})(
-                    scope, receive, send
-                )
+                await JSONResponse(
+                    status_code=413, content={"detail": "request body too large"}
+                )(scope, receive, send)
                 return
             body.extend(chunk)
             if not message.get("more_body", False):
                 break
 
-        # Replay the bounded body once. StreamingResponse still receives disconnects.
+        # Forward disconnects to StreamingResponse after replaying the body.
         received_body = False
 
         async def replay():
@@ -119,10 +119,15 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, error: RequestValidationError):
-        # Invalid inputs can contain non-finite numbers, private text, or lone surrogates.
-        detail = [{key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()]
+        # Omitting input values avoids echoing private text or serializing non-finite numbers.
+        detail = [
+            {key: item[key] for key in ("loc", "msg", "type")}
+            for item in error.errors()
+        ]
         return Response(
-            json.dumps({"detail": detail}), status_code=422, media_type="application/json"
+            json.dumps({"detail": detail}),
+            status_code=422,
+            media_type="application/json",
         )
 
     @app.get("/health")
@@ -170,7 +175,12 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
                 "created": created,
                 "model": MODEL_ID,
                 "choices": [
-                    {"text": text, "index": 0, "logprobs": None, "finish_reason": finish},
+                    {
+                        "text": text,
+                        "index": 0,
+                        "logprobs": None,
+                        "finish_reason": finish,
+                    },
                 ],
             }
 
@@ -191,7 +201,8 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
                     continue
                 if isinstance(event, Exception):
                     LOG.error(
-                        "inference failed", exc_info=(type(event), event, event.__traceback__)
+                        "inference failed",
+                        exc_info=(type(event), event, event.__traceback__),
                     )
                     raise HTTPException(500, "inference failed")
                 return event
@@ -216,8 +227,15 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
                             decoded = tokenizer.decode(ids, skip_special_tokens=True)
                             tail = decoded[len("".join(chunks)) :]
                             yield f"data: {json.dumps(packet(tail, event.finish))}\n\n"
-                            if body.stream_options and body.stream_options.include_usage:
-                                summary = {**packet("", None), "choices": [], "usage": usage()}
+                            if (
+                                body.stream_options
+                                and body.stream_options.include_usage
+                            ):
+                                summary = {
+                                    **packet("", None),
+                                    "choices": [],
+                                    "usage": usage(),
+                                }
                                 yield f"data: {json.dumps(summary)}\n\n"
                             yield "data: [DONE]\n\n"
                             return
@@ -237,7 +255,9 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
                 if event.token is not None:
                     ids.append(event.token)
                 if event.finish:
-                    result = packet(tokenizer.decode(ids, skip_special_tokens=True), event.finish)
+                    result = packet(
+                        tokenizer.decode(ids, skip_special_tokens=True), event.finish
+                    )
                     result["usage"] = usage()
                     return result
         finally:

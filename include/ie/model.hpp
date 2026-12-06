@@ -11,18 +11,18 @@ class Layer;
 class Model;
 
 class Sequence {
- public:
+public:
   int length() const { return length_.load(); }
   std::size_t pages() const;
   std::size_t bytes() const;
 
- private:
+private:
   friend class Model;
-  Sequence(std::shared_ptr<const int> owner, int page_size, int layers, int width);
+  Sequence(std::shared_ptr<const int> owner, int page_size, int layers,
+           int width);
   void prepare(int length);
-  void truncate(int length);
   void set(int layer, int position, View key, View value);
-  void gather(int layer, int length, Floats& keys, Floats& values) const;
+  void gather(int layer, int length, Floats &keys, Floats &values) const;
 
   std::shared_ptr<const int> owner_;
   std::atomic<int> length_{0};
@@ -43,18 +43,18 @@ struct Logits {
 };
 
 class Model {
- public:
-  Model(const std::filesystem::path& directory, const std::string& backend,
+public:
+  Model(const std::filesystem::path &directory, const std::string &backend,
         Format format, int group, int page_size, bool tiled);
   ~Model();
   std::shared_ptr<Sequence> sequence() const;
-  std::vector<Logits> step(const std::vector<Input>& batch);
+  std::vector<Logits> step(const std::vector<Input> &batch);
   int vocab() const { return vocab_; }
   int eos() const { return eos_; }
   int context() const { return context_; }
   std::size_t weight_bytes() const;
 
- private:
+private:
   int hidden_, dim_, kv_heads_, vocab_, eos_, context_, page_size_;
   float epsilon_, theta_;
   bool tiled_;
@@ -65,4 +65,4 @@ class Model {
   std::unique_ptr<Ops> ops_;
   std::mutex mutex_;
 };
-}  // namespace ie
+} // namespace ie

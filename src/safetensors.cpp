@@ -11,20 +11,22 @@
 #include <stdexcept>
 
 namespace ie {
-SafeTensors::SafeTensors(const std::filesystem::path& file) {
+SafeTensors::SafeTensors(const std::filesystem::path &file) {
   static_assert(std::endian::native == std::endian::little);
   const int descriptor = open(file.c_str(), O_RDONLY);
-  if (descriptor < 0) throw std::runtime_error("cannot open " + file.string());
-  struct stat info {};
+  if (descriptor < 0)
+    throw std::runtime_error("cannot open " + file.string());
+  struct stat info{};
   if (fstat(descriptor, &info) != 0 || info.st_size < 8) {
     close(descriptor);
     throw std::runtime_error("invalid SafeTensors file size");
   }
   size_ = info.st_size;
-  const auto* mapped = static_cast<const std::byte*>(
+  const auto *mapped = static_cast<const std::byte *>(
       mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, descriptor, 0));
   close(descriptor);
-  if (mapped == MAP_FAILED) throw std::runtime_error("cannot map SafeTensors file");
+  if (mapped == MAP_FAILED)
+    throw std::runtime_error("cannot map SafeTensors file");
   mapping_ = mapped;
   try {
     std::uint64_t length;
@@ -33,29 +35,31 @@ SafeTensors::SafeTensors(const std::filesystem::path& file) {
       throw std::runtime_error("invalid SafeTensors header size");
     }
     data_offset_ = 8 + length;
-    const auto* begin = reinterpret_cast<const char*>(mapping_ + 8);
+    const auto *begin = reinterpret_cast<const char *>(mapping_ + 8);
     header_ = nlohmann::json::parse(begin, begin + length);
-    if (!header_.is_object()) throw std::runtime_error("invalid SafeTensors header");
+    if (!header_.is_object())
+      throw std::runtime_error("invalid SafeTensors header");
   } catch (...) {
-    munmap(const_cast<std::byte*>(mapping_), size_);
+    munmap(const_cast<std::byte *>(mapping_), size_);
     throw;
   }
 }
 
 SafeTensors::~SafeTensors() {
-  munmap(const_cast<std::byte*>(mapping_), size_);
+  munmap(const_cast<std::byte *>(mapping_), size_);
 }
 
-Floats SafeTensors::read(const std::string& name, std::initializer_list<int> expected) const {
-  const auto& entry = header_.at(name);
-  const auto& shape = entry.at("shape");
+Floats SafeTensors::read(const std::string &name,
+                         std::initializer_list<int> expected) const {
+  const auto &entry = header_.at(name);
+  const auto &shape = entry.at("shape");
   if (shape != nlohmann::json(expected) ||
-      !std::all_of(shape.begin(), shape.end(), [](const auto& extent) {
+      !std::all_of(shape.begin(), shape.end(), [](const auto &extent) {
         return extent.is_number_integer();
       })) {
     throw std::runtime_error("unexpected shape: " + name);
   }
-  const auto& offsets = entry.at("data_offsets");
+  const auto &offsets = entry.at("data_offsets");
   if (!offsets.is_array() || offsets.size() != 2 ||
       !offsets[0].is_number_integer() || !offsets[1].is_number_integer()) {
     throw std::runtime_error("invalid tensor offsets: " + name);
@@ -63,7 +67,8 @@ Floats SafeTensors::read(const std::string& name, std::initializer_list<int> exp
   const auto start = offsets[0].get<std::uint64_t>();
   const auto end = offsets[1].get<std::uint64_t>();
   const auto dtype = entry.at("dtype").get<std::string>();
-  if (dtype != "F32" && dtype != "BF16") throw std::runtime_error("unsupported dtype: " + dtype);
+  if (dtype != "F32" && dtype != "BF16")
+    throw std::runtime_error("unsupported dtype: " + dtype);
   const std::size_t stride = dtype == "F32" ? 4 : 2;
   // Negative offsets convert to values larger than any mapped file.
   if (start > end || end > size_ - data_offset_) {
@@ -77,8 +82,9 @@ Floats SafeTensors::read(const std::string& name, std::initializer_list<int> exp
     }
     count *= extent;
   }
-  if (count * stride != bytes) throw std::runtime_error("invalid tensor length: " + name);
-  const auto* source = mapping_ + data_offset_ + start;
+  if (count * stride != bytes)
+    throw std::runtime_error("invalid tensor length: " + name);
+  const auto *source = mapping_ + data_offset_ + start;
   Floats out(count);
   if (dtype == "F32") {
     std::memcpy(out.data(), source, bytes);
@@ -91,4 +97,4 @@ Floats SafeTensors::read(const std::string& name, std::initializer_list<int> exp
   }
   return out;
 }
-}  // namespace ie
+} // namespace ie

@@ -1,5 +1,3 @@
-"""Device-resident CUDA versus Triton RMSNorm and an offline compilation check."""
-
 import argparse
 import json
 from pathlib import Path
@@ -9,7 +7,9 @@ import triton.language as tl
 
 
 @triton.jit
-def rms_norm(x, weight, output, cols: tl.constexpr, eps: tl.constexpr, tile: tl.constexpr):
+def rms_norm(
+    x, weight, output, cols: tl.constexpr, eps: tl.constexpr, tile: tl.constexpr
+):
     row = tl.program_id(0)
     cols_index = tl.arange(0, tile)
     mask = cols_index < cols
@@ -103,7 +103,7 @@ def compare():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Compare CUDA and Triton RMSNorm.")
     parser.add_argument("--compile-only", type=Path, metavar="ARTIFACT_DIR")
     args = parser.parse_args()
     if args.compile_only:

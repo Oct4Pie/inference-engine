@@ -22,11 +22,13 @@ class Sample:
 def decode_cohort_rate(samples: list[Sample], output: int) -> float:
     seconds = max(item.last for item in samples) - min(item.first for item in samples)
     if seconds <= 0:
-        raise RuntimeError("decode rate needs a nonzero interval between visible text events")
+        raise RuntimeError("decode rate needs a nonzero interval")
     return len(samples) * (output - 1) / seconds
 
 
-async def complete(client, kind: str, ids: list[int], output: int, model: str) -> Sample:
+async def complete(
+    client, kind: str, ids: list[int], output: int, model: str
+) -> Sample:
     llama = kind == "llama"
     path = "/completion" if llama else "/v1/completions"
     params: dict[str, object] = {
@@ -38,7 +40,9 @@ async def complete(client, kind: str, ids: list[int], output: int, model: str) -
     if llama:
         params.update(n_predict=output, cache_prompt=False, return_tokens=True)
     else:
-        params.update(model=model, max_tokens=output, stream_options={"include_usage": True})
+        params.update(
+            model=model, max_tokens=output, stream_options={"include_usage": True}
+        )
 
     first = last = None
     counts = None
@@ -88,7 +92,9 @@ async def cohort(
     model: str,
 ) -> tuple[float, list[Sample]]:
     begin = time.perf_counter()
-    readings = await asyncio.gather(*(complete(client, kind, row, output, model) for row in ids))
+    readings = await asyncio.gather(
+        *(complete(client, kind, row, output, model) for row in ids)
+    )
     return begin, readings
 
 
@@ -108,14 +114,19 @@ async def benchmark(args: argparse.Namespace) -> None:
                 # A one-token request provides a comparable prefill-plus-first-sample proxy.
                 begin, prefill = await cohort(client, args.engine, ids, 1, args.model)
                 prefill_seconds = max(item.first for item in prefill) - begin
-                begin, decode = await cohort(client, args.engine, ids, args.output, args.model)
+                begin, decode = await cohort(
+                    client, args.engine, ids, args.output, args.model
+                )
                 runs.append(
                     {
-                        "prefill_plus_first_tok_s": batch * args.prompt / prefill_seconds,
+                        "prefill_plus_first_tok_s": batch
+                        * args.prompt
+                        / prefill_seconds,
                         "decode_cohort_tok_s": decode_cohort_rate(decode, args.output),
                         "ttft_p50_ms": 1000
                         * statistics.median(item.first - begin for item in decode),
-                        "ttft_max_ms": 1000 * (max(item.first for item in decode) - begin),
+                        "ttft_max_ms": 1000
+                        * (max(item.first for item in decode) - begin),
                     }
                 )
             print(
@@ -126,7 +137,10 @@ async def benchmark(args: argparse.Namespace) -> None:
                         "prompt_tokens": args.prompt,
                         "output_tokens": args.output,
                         "raw_runs": runs,
-                        **{key: statistics.median(run[key] for run in runs) for key in runs[0]},
+                        **{
+                            key: statistics.median(run[key] for run in runs)
+                            for key in runs[0]
+                        },
                     }
                 ),
                 flush=True,
@@ -146,7 +160,9 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args()
     if min(args.batch) < 1 or args.prompt < 4 or args.output < 2 or args.repeats < 1:
-        parser.error("positive sizes required, with at least four prompt and two output tokens")
+        parser.error(
+            "positive sizes required, with at least four prompt and two output tokens"
+        )
     asyncio.run(benchmark(args))
 
 

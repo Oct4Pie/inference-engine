@@ -16,7 +16,10 @@ BACKEND = os.getenv("IE_TEST_BACKEND", "cpu")
 def reference():
     torch.set_num_threads(4)
     return AutoModelForCausalLM.from_pretrained(
-        MODEL_DIR, local_files_only=True, dtype=torch.float32, attn_implementation="eager"
+        MODEL_DIR,
+        local_files_only=True,
+        dtype=torch.float32,
+        attn_implementation="eager",
     ).eval()
 
 
@@ -47,8 +50,12 @@ def test_rms_norm(ops):
 def test_rope(ops, position):
     x = torch.randn(14, 64, generator=torch.Generator().manual_seed(12))
     a, b = x.chunk(2, dim=-1)
-    angles = position * (1_000_000 ** (-torch.arange(0, 64, 2, dtype=torch.float64) / 64))
-    expected = x * angles.cos().repeat(2) + torch.cat((-b, a), dim=-1) * angles.sin().repeat(2)
+    angles = position * (
+        1_000_000 ** (-torch.arange(0, 64, 2, dtype=torch.float64) / 64)
+    )
+    expected = x * angles.cos().repeat(2) + torch.cat(
+        (-b, a), dim=-1
+    ) * angles.sin().repeat(2)
     assert_operator(ops.rope(x, 64, position, 1_000_000), expected.float())
 
 
@@ -66,11 +73,14 @@ def test_grouped_attention(ops, tiled, length, dim):
     q = torch.randn(6, dim, generator=rng) * 8
     keys = torch.randn(length, 2, dim, generator=rng) * 8
     values = torch.randn(length, 2, dim, generator=rng)
-    # Explicitly replicate K/V heads for an independent PyTorch reference.
     k = keys.transpose(0, 1).repeat_interleave(3, dim=0)
     v = values.transpose(0, 1).repeat_interleave(3, dim=0)
-    expected = torch.nn.functional.scaled_dot_product_attention(q[:, None, :], k, v)[:, 0]
-    assert_operator(ops.attention(q, keys, values, 2, dim, tiled), expected, atol=6e-5, rtol=6e-5)
+    expected = torch.nn.functional.scaled_dot_product_attention(q[:, None, :], k, v)[
+        :, 0
+    ]
+    assert_operator(
+        ops.attention(q, keys, values, 2, dim, tiled), expected, atol=6e-5, rtol=6e-5
+    )
 
 
 def dequantized_reference(weight, group, bits):
@@ -93,7 +103,11 @@ def test_linear(ops, format_name, batch):
     w = torch.randn(69, 71, generator=rng)
     w[0, :13].zero_()
     bias = torch.randn(69, generator=rng)
-    expected_w = w if format_name == "fp32" else dequantized_reference(w, 13, int(format_name[3:]))
+    expected_w = (
+        w
+        if format_name == "fp32"
+        else dequantized_reference(w, 13, int(format_name[3:]))
+    )
     expected = torch.nn.functional.linear(x, expected_w, bias)
     assert_operator(ops.linear(x, w, bias, format_name, 13), expected, atol=5e-5)
 
@@ -112,7 +126,9 @@ def assert_logits(actual, expected):
 @torch.inference_mode()
 def test_qwen_logits_prefill_decode_and_mixed_batch(model, reference):
     tokenizer = Tokenizer.from_file(str(MODEL_DIR / "tokenizer.json"))
-    a = tokenizer.encode("The inference engine completes a sequence one token at a time.").ids
+    a = tokenizer.encode(
+        "The inference engine completes a sequence one token at a time."
+    ).ids
     b = tokenizer.encode("中文と日本語. Café déjà vu.").ids
     targets = [reference(torch.tensor([tokens])).logits[0].numpy() for tokens in (a, b)]
     first, second = model.sequence(), model.sequence()

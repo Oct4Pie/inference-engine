@@ -1,5 +1,3 @@
-"""Exercise the real native decoder with a small, local Qwen checkpoint."""
-
 import json
 import math
 import threading
@@ -80,7 +78,7 @@ def tiny_model(checkpoint):
         ("rope_theta", 1e40),
     ],
 )
-def test_model_rejects_config_values_before_narrowing(checkpoint, tmp_path, field, value):
+def test_rejects_invalid_config(checkpoint, tmp_path, field, value):
     config = json.loads((checkpoint / "config.json").read_text())
     config[field] = value
     (tmp_path / "config.json").write_text(json.dumps(config))
@@ -109,38 +107,49 @@ chunks = st.lists(chunk, min_size=1, max_size=4)
     left=[([1, 2], "none"), ([3, 4, 5], "all"), ([6], "last")],
     right=[([7, 8, 9], "last"), ([10], "all")],
 )
-def test_chunked_mixed_batches_match_isolated_prefill(tiny_model, left, right):
+def test_chunked_batches_match_prefill(tiny_model, left, right):
     jobs = [left, right]
     states = [tiny_model.sequence(), tiny_model.sequence()]
     expected = [
-        full_logits(tiny_model, [token for tokens, _ in job for token in tokens]) for job in jobs
+        full_logits(tiny_model, [token for tokens, _ in job for token in tokens])
+        for job in jobs
     ]
     cursors = [0, 0]
     for step in range(max(map(len, jobs))):
-        # Reverse slot order between steps so position or cache cannot follow a batch slot.
+        # Reordering catches state that follows the batch slot instead of the sequence.
         order = [i for i in (step % 2, 1 - step % 2) if step < len(jobs[i])]
         batch = []
         for i in order:
             tokens, mode = jobs[i][step]
-            batch.append(Input(states[i], tokens, all_logits=mode == "all", logits=mode != "none"))
+            batch.append(
+                Input(
+                    states[i], tokens, all_logits=mode == "all", logits=mode != "none"
+                )
+            )
         for i, actual in zip(order, tiny_model.step(batch), strict=True):
             tokens, mode = jobs[i][step]
             begin, end = cursors[i], cursors[i] + len(tokens)
-            rows = {"all": slice(begin, end), "last": slice(end - 1, end), "none": slice(0, 0)}
+            rows = {
+                "all": slice(begin, end),
+                "last": slice(end - 1, end),
+                "none": slice(0, 0),
+            }
             assert_matches(actual, expected[i][rows[mode]])
             assert states[i].length == end
             assert states[i].pages == (end + PAGE - 1) // PAGE
             cursors[i] = end
 
 
-def test_invalid_batch_leaves_committed_prefix_reusable(tiny_model, checkpoint):
+def test_invalid_batch_keeps_prefix(tiny_model, checkpoint):
     model = tiny_model
     other = Model(str(checkpoint), page_size=PAGE)
     foreign = other.sequence()
     other.step([Input(foreign, [8])])
     first, second = model.sequence(), model.sequence()
     prefix = list(range(CONTEXT - 1))
-    model.step([Input(first, prefix, logits=False), Input(second, [2, 3], logits=False)])
+    model.step(
+        [Input(first, prefix, logits=False), Input(second, [2, 3], logits=False)]
+    )
 
     for invalid in [
         Input(foreign, [4]),
@@ -169,7 +178,7 @@ def test_invalid_batch_leaves_committed_prefix_reusable(tiny_model, checkpoint):
     assert_matches(continued, full_logits(other, [8, 4])[-1:])
 
 
-def test_concurrent_steps_on_one_sequence_are_serializable(tiny_model):
+def test_concurrent_appends_serialize(tiny_model):
     model = tiny_model
     shared = model.sequence()
     prefix, left, right = [1, 2], [3, 4, 5], [9, 11]
@@ -183,14 +192,16 @@ def test_concurrent_steps_on_one_sequence_are_serializable(tiny_model):
     with ThreadPoolExecutor(max_workers=2) as pool:
         left_future = pool.submit(append, left)
         right_future = pool.submit(append, right)
-        left_out, right_out = left_future.result(timeout=5), right_future.result(timeout=5)
+        left_out, right_out = (
+            left_future.result(timeout=5),
+            right_future.result(timeout=5),
+        )
 
     assert shared.length == len(prefix + left + right)
     final = model.step([Input(shared, [14])])[0]
     left_first = full_logits(model, prefix + left + right + [14])
     right_first = full_logits(model, prefix + right + left + [14])
-    # Determine the observed order from the first append's context-sensitive logits,
-    # then check both callers' rows and a subsequent read of the combined cache.
+    # Context-dependent logits reveal which append acquired the lock first.
     if np.allclose(left_out, left_first[2:5], atol=4e-6, rtol=2e-5):
         assert_matches(right_out, left_first[5:7])
         assert_matches(final, left_first[-1:])
@@ -201,7 +212,7 @@ def test_concurrent_steps_on_one_sequence_are_serializable(tiny_model):
 
 
 @pytest.mark.parametrize(("format_name", "limit"), [("int8", 127), ("int4", 7)])
-def test_quantized_decoder_matches_dequantized_checkpoint(checkpoint, tmp_path, format_name, limit):
+def test_packed_logits_match_unpacked(checkpoint, tmp_path, format_name, limit):
     group = 5
     tensors = load_file(checkpoint / "model.safetensors")
     for name, tensor in tensors.items():
@@ -211,7 +222,9 @@ def test_quantized_decoder_matches_dequantized_checkpoint(checkpoint, tmp_path, 
                 peak = np.abs(group_weights).max(axis=1, keepdims=True)
                 scale = np.where(peak == 0, 1, peak / limit)
                 magnitude = np.floor(np.abs(group_weights / scale) + 0.5)
-                group_weights[:] = np.copysign(magnitude.clip(0, limit), group_weights) * scale
+                group_weights[:] = (
+                    np.copysign(magnitude.clip(0, limit), group_weights) * scale
+                )
     (tmp_path / "config.json").write_bytes((checkpoint / "config.json").read_bytes())
     save_file(tensors, tmp_path / "model.safetensors")
     dense = Model(str(tmp_path), page_size=PAGE)
@@ -220,15 +233,17 @@ def test_quantized_decoder_matches_dequantized_checkpoint(checkpoint, tmp_path, 
     sequence = packed.sequence()
     prefill = packed.step([Input(sequence, prompt, all_logits=True)])[0]
     continuation = packed.step([Input(sequence, decode)])[0]
-    assert_matches(np.concatenate([prefill, continuation]), full_logits(dense, prompt + decode))
+    assert_matches(
+        np.concatenate([prefill, continuation]), full_logits(dense, prompt + decode)
+    )
 
 
-def test_perplexity_counts_each_target_and_resets_context_at_document_boundaries(
-    tiny_model, tmp_path
-):
+def test_perplexity_resets_at_document_boundaries(tiny_model, tmp_path):
     corpus = tmp_path / "corpus.txt"
     corpus.write_text("a b c d\n\ne\nb d a\n", encoding="utf-8")
-    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5}))
+    tokenizer = Tokenizer(
+        WordLevel({"[UNK]": 0, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5})
+    )
     tokenizer.pre_tokenizer = Whitespace()
     losses = []
     for inputs, targets in [([1, 2, 3], [2, 3, 4]), ([2, 4], [4, 1])]:

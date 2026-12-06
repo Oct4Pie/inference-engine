@@ -1,5 +1,3 @@
-"""Single-owner, continuous batching for the C++ decoder."""
-
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
@@ -83,7 +81,9 @@ class Scheduler:
         max_pending: int = 128,
     ):
         if min(max_batch, prefill_chunk, max_pending) < 1 or token_budget < max_batch:
-            raise ValueError("positive limits and token_budget >= max_batch are required")
+            raise ValueError(
+                "positive limits and token_budget >= max_batch are required"
+            )
         self.model = model
         self.max_batch = max_batch
         self.token_budget = token_budget
@@ -140,14 +140,18 @@ class Scheduler:
 
     def _schedule(self) -> list[tuple[Job, list[int], bool]]:
         entries: list[tuple[Job, list[int], bool]] = []
-        # Reserve one token for every job. This keeps decode moving through prefill bursts.
+        # Prefill bursts must leave one token for each active job.
         extra = self.token_budget - len(self.active)
         for job in self.active:
             remaining = len(job.prompt) - job.cursor
             if remaining:
                 count = min(remaining, self.prefill_chunk, extra + 1)
                 entries.append(
-                    (job, job.prompt[job.cursor : job.cursor + count], count == remaining)
+                    (
+                        job,
+                        job.prompt[job.cursor : job.cursor + count],
+                        count == remaining,
+                    )
                 )
                 extra -= count - 1
             else:
@@ -168,7 +172,9 @@ class Scheduler:
             job.generated += 1
             job.pending = token
             eos = token == self.model.eos and not job.settings.ignore_eos
-            finish = "stop" if eos else ("length" if job.generated == job.limit else None)
+            finish = (
+                "stop" if eos else ("length" if job.generated == job.limit else None)
+            )
             job.events.put_nowait(Result(None if eos else token, finish))
             if finish:
                 job.state = None

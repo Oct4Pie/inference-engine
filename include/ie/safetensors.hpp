@@ -8,16 +8,17 @@
 
 namespace ie {
 class SafeTensors {
- public:
-  explicit SafeTensors(const std::filesystem::path& file);
+public:
+  explicit SafeTensors(const std::filesystem::path &file);
   ~SafeTensors();
-  SafeTensors(const SafeTensors&) = delete;
-  SafeTensors& operator=(const SafeTensors&) = delete;
-  Floats read(const std::string& name, std::initializer_list<int> expected) const;
+  SafeTensors(const SafeTensors &) = delete;
+  SafeTensors &operator=(const SafeTensors &) = delete;
+  Floats read(const std::string &name,
+              std::initializer_list<int> expected) const;
 
- private:
-  const std::byte* mapping_ = nullptr;
+private:
+  const std::byte *mapping_ = nullptr;
   std::size_t size_ = 0, data_offset_ = 0;
   nlohmann::json header_;
 };
-}  // namespace ie
+} // namespace ie

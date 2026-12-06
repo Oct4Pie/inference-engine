@@ -4,7 +4,7 @@ import pytest
 from scheduler import BusyError, Sampling, Scheduler
 
 
-def test_cancelled_waiter_does_not_consume_queue_capacity():
+def test_cancelled_waiter_frees_slot():
     async def run():
         # No worker step has run to prune the waiting queue.
         scheduler = Scheduler(None, max_pending=2)
