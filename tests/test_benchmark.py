@@ -1,9 +1,42 @@
 import asyncio
 import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
 from bench_http import Sample, complete, decode_cohort_rate
+
+
+def test_comparator_checks_download_before_extracting(tmp_path):
+    scripts = tmp_path / "scripts"
+    commands = tmp_path / "bin"
+    scripts.mkdir()
+    commands.mkdir()
+    source = Path(__file__).resolve().parents[1] / "scripts" / "prepare-llama.sh"
+    script = shutil.copy(source, scripts)
+    curl = commands / "curl"
+    curl.write_text('#!/bin/bash\nprintf "corrupted archive" > "${@: -1}"\n')
+    curl.chmod(0o755)
+    tar = commands / "tar"
+    tar.write_text("#!/bin/bash\ntouch extraction-attempted\n")
+    tar.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", script, "cpu"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"},
+        timeout=10,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "archive checksum mismatch" in result.stderr
+    assert not (tmp_path / "extraction-attempted").exists()
+    assert not list((tmp_path / "deps").iterdir())
 
 
 @pytest.mark.parametrize("engine", ["llama", "vllm"])

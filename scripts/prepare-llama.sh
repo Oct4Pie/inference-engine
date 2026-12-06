@@ -7,20 +7,39 @@ case "$mode" in
   cuda) cuda=ON; precision=bf16 ;;
   *) echo "Usage: $0 [cpu|cuda]" >&2; exit 2 ;;
 esac
-tag=b10488
-revision=9d77fa17254e1dee4b9e92504c91611a60b1359f
+tag=b12977
+revision=1579b02545274244eb159d204218d8dfab37baf0
+checksum=1c4ba891dd2411e1f09cf1b3c914439a272a0aaffd13f7314a1e1aea1b1e2f8d
 mkdir -p deps
 source_dir="deps/llama.cpp-$tag"
 if [[ ! -f "$source_dir/CMakeLists.txt" ]]; then
-  curl -qfLSs --retry 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$tag" \
-    -o "deps/llama-$tag.tar.gz"
-  tar -xzf "deps/llama-$tag.tar.gz" -C deps
+  archive="deps/llama-$tag.tar.gz"
+  if command -v sha256sum >/dev/null; then
+    hash=(sha256sum)
+  else
+    hash=(shasum -a 256)
+  fi
+  verify_archive() {
+    local measured
+    measured=$("${hash[@]}" "$1") || return
+    [[ "${measured%% *}" == "$checksum" ]]
+  }
+  if [[ ! -f "$archive" ]] || ! verify_archive "$archive"; then
+    temporary=$(mktemp "$archive.XXXXXX")
+    trap 'rm -f "$temporary"' EXIT
+    curl -qfLSs --retry 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$tag" \
+      -o "$temporary"
+    verify_archive "$temporary" || { echo "llama.cpp archive checksum mismatch" >&2; exit 1; }
+    mv "$temporary" "$archive"
+    trap - EXIT
+  fi
+  tar -xzf "$archive" -C deps
 fi
 uv sync --inexact --locked --python 3.12 --managed-python
 export PATH="$PWD/.venv/bin:$PATH"
 ./scripts/download-model.sh
 uv pip install --python .venv/bin/python --target deps/llama-python sentencepiece==0.2.1 protobuf==6.33.5
-gguf="models/qwen2.5-0.5b-$precision.gguf"
+gguf="models/qwen2.5-0.5b-$tag-$precision.gguf"
 if [[ ! -s "$gguf" ]]; then
   PYTHONPATH=deps/llama-python HF_HUB_OFFLINE=1 \
     .venv/bin/python "$source_dir/convert_hf_to_gguf.py" models/qwen2.5-0.5b \
