@@ -27,5 +27,6 @@ if [[ ! -s "$gguf" ]]; then
 fi
 build_dir="${IE_LLAMA_BUILD_DIR:-build-llama-$mode}"
 cmake -S "$source_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
-  -DGGML_CUDA="$cuda" -DGGML_METAL=OFF -DGGML_BLAS=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF
+  -DGGML_CUDA="$cuda" -DGGML_METAL=OFF -DGGML_BLAS=ON -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
 cmake --build "$build_dir" --target llama-server --parallel "${IE_JOBS:-8}"
