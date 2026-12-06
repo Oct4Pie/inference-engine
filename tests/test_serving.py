@@ -138,3 +138,17 @@ def test_http_real_qwen_with_usage(native, tokenizer):
             "".join(message["choices"][0]["text"] for message in messages[:-1])
             == plain["choices"][0]["text"]
         )
+
+
+@pytest.mark.parametrize("field", ["temperature", "top_p"])
+def test_nonfinite_sampling_input_returns_422(native, tokenizer, field):
+    with TestClient(
+        create_app(FakeModel(native), tokenizer), raise_server_exceptions=False
+    ) as client:
+        response = client.post(
+            "/v1/completions",
+            content=f'{{"prompt":[1],"{field}":1e1000}}',
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]

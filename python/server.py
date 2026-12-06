@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,7 +13,9 @@ from uuid import uuid4
 import uvicorn
 from _engine import Model
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from scheduler import BusyError, Decoder, Result, Sampling, Scheduler
 from tokenizers import Tokenizer
@@ -53,6 +56,15 @@ def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
             await worker
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, error: RequestValidationError):
+        # A rejected input can still appear in the error detail. JSON cannot encode infinity or NaN.
+        detail = jsonable_encoder(
+            error.errors(),
+            custom_encoder={float: lambda value: value if math.isfinite(value) else str(value)},
+        )
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/health")
     async def health():
