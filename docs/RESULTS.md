@@ -6,6 +6,31 @@ checkpoint. Native runs used the C++ Release build, Accelerate with
 `VECLIB_MAXIMUM_THREADS=8`, and Python 3.12. Results are specific to this
 short workload and a shared workstation.
 
+## Test suite
+
+On the same Apple M5 Max (18 CPU cores, 128 GiB, macOS 27.0.1), the
+CPU verification command `./scripts/verify.sh` passed both before and
+after the second test pass. Both runs used the pinned Qwen checkpoint,
+Accelerate, and Python 3.12. The second run also exercised the generated
+tiny checkpoint and concurrent loopback HTTP streams. A clean checkout
+of the second pass also passed after downloading the model and building
+the extension from source.
+
+| Suite | Before | After |
+| --- | ---: | ---: |
+| CTest / GoogleTest | 3 | 4 |
+| pytest | 41 | 73 |
+| Total | 44 | 77 |
+
+The pytest totals count collected cases, including parameterized cases.
+The decoder property test counts as one case and ran 32 generated cases
+plus one explicit example. Line and branch coverage were not measured.
+On the same Mac, Ubuntu 24.04 in Linux/arm64 Docker passed all 77 tests
+with OpenBLAS and uv-managed CPython 3.12.15. That run built from a clean
+source tree using the same test command and the pinned checkpoint. The
+separate Docker CUDA compile check passed all four host C++ tests and
+built the extension and Triton RMSNorm for SM80, SM89 and SM90.
+
 ## Native CPU
 
 `./scripts/bench-local.sh` runs one warmup and three measured repetitions per
