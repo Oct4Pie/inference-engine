@@ -14,12 +14,17 @@ from _engine import Model
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
-from scheduler import BusyError, Sampling, Scheduler
+from scheduler import BusyError, Decoder, Result, Sampling, Scheduler
 from tokenizers import Tokenizer
 from tokenizers.decoders import DecodeStream
 
 MODEL_ID = "qwen2.5-0.5b"
 LOG = logging.getLogger(__name__)
+
+
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    include_usage: bool = False
 
 
 class Completion(BaseModel):
@@ -31,10 +36,11 @@ class Completion(BaseModel):
     top_p: float = Field(default=1.0, gt=0, le=1, allow_inf_nan=False)
     seed: int | None = Field(default=None, ge=0, le=2**64 - 1)
     stream: bool = False
+    stream_options: StreamOptions | None = None
     ignore_eos: bool = False
 
 
-def create_app(model, tokenizer: Tokenizer, **limits) -> FastAPI:
+def create_app(model: Decoder, tokenizer: Tokenizer, **limits: int) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         scheduler = Scheduler(model, **limits)
@@ -93,7 +99,14 @@ def create_app(model, tokenizer: Tokenizer, **limits) -> FastAPI:
                 ],
             }
 
-        async def receive():
+        def usage() -> dict[str, int]:
+            return {
+                "prompt_tokens": len(prompt),
+                "completion_tokens": job.generated,
+                "total_tokens": len(prompt) + job.generated,
+            }
+
+        async def receive() -> Result:
             while True:
                 try:
                     event = await asyncio.wait_for(job.events.get(), 0.25)
@@ -128,6 +141,9 @@ def create_app(model, tokenizer: Tokenizer, **limits) -> FastAPI:
                             decoded = tokenizer.decode(ids, skip_special_tokens=True)
                             tail = decoded[len("".join(chunks)) :]
                             yield f"data: {json.dumps(packet(tail, event.finish))}\n\n"
+                            if body.stream_options and body.stream_options.include_usage:
+                                summary = {**packet("", None), "choices": [], "usage": usage()}
+                                yield f"data: {json.dumps(summary)}\n\n"
                             yield "data: [DONE]\n\n"
                             return
                 except HTTPException as error:
@@ -153,11 +169,7 @@ def create_app(model, tokenizer: Tokenizer, **limits) -> FastAPI:
                     ids.append(event.token)
                 if event.finish:
                     result = packet(tokenizer.decode(ids, skip_special_tokens=True), event.finish)
-                    result["usage"] = {
-                        "prompt_tokens": len(prompt),
-                        "completion_tokens": job.generated,
-                        "total_tokens": len(prompt) + job.generated,
-                    }
+                    result["usage"] = usage()
                     return result
         finally:
             job.cancelled = True

@@ -3,9 +3,25 @@
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import numpy as np
-from _engine import Input
+from _engine import Input, Sequence
+
+
+class Decoder(Protocol):
+    @property
+    def vocab(self) -> int: ...
+
+    @property
+    def eos(self) -> int: ...
+
+    @property
+    def context(self) -> int: ...
+
+    def sequence(self) -> Sequence: ...
+
+    def step(self, batch: list[Input]) -> list[np.ndarray]: ...
 
 
 @dataclass(frozen=True)
@@ -43,13 +59,13 @@ class Job:
     limit: int
     settings: Sampling
     events: asyncio.Queue[Result | Exception] = field(default_factory=asyncio.Queue)
-    state: object | None = None
+    state: Sequence | None = None
     cursor: int = 0
     generated: int = 0
     pending: int | None = None
     cancelled: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.rng = np.random.default_rng(self.settings.seed)
 
 
@@ -60,7 +76,7 @@ class BusyError(RuntimeError):
 class Scheduler:
     def __init__(
         self,
-        model,
+        model: Decoder,
         max_batch: int = 32,
         token_budget: int = 128,
         prefill_chunk: int = 32,
@@ -86,11 +102,14 @@ class Scheduler:
         self.wake.set()
         return job
 
-    def close(self):
+    def close(self) -> None:
         self.closing = True
         self.wake.set()
 
-    def _admit(self):
+    def _admit(self) -> None:
+        for job in self.active:
+            if job.cancelled:
+                job.state = None
         self.active = deque(job for job in self.active if not job.cancelled)
         self.waiting = deque(job for job in self.waiting if not job.cancelled)
         while self.waiting and len(self.active) < self.max_batch:
@@ -98,16 +117,19 @@ class Scheduler:
             job.state = self.model.sequence()
             self.active.append(job)
 
-    def _step(self, entries):
-        inputs = [Input(job.state, tokens, logits=emit) for job, tokens, emit in entries]
+    def _step(self, entries: list[tuple[Job, list[int], bool]]) -> list[int | None]:
+        inputs = []
+        for job, tokens, emit in entries:
+            assert job.state is not None
+            inputs.append(Input(job.state, tokens, logits=emit))
         rows = self.model.step(inputs)
         return [
             sample(logits[0], job.settings, job.rng) if emit else None
             for (job, _, emit), logits in zip(entries, rows, strict=True)
         ]
 
-    def _schedule(self):
-        entries = []
+    def _schedule(self) -> list[tuple[Job, list[int], bool]]:
+        entries: list[tuple[Job, list[int], bool]] = []
         # Reserve one token for every job. This keeps decode moving through prefill bursts.
         extra = self.token_budget - len(self.active)
         for job in self.active:
@@ -119,11 +141,14 @@ class Scheduler:
                 )
                 extra -= count - 1
             else:
+                assert job.pending is not None
                 entries.append((job, [job.pending], True))
         self.active.rotate(-1)
         return entries
 
-    def _deliver(self, entries, sampled):
+    def _deliver(
+        self, entries: list[tuple[Job, list[int], bool]], sampled: list[int | None]
+    ) -> None:
         for (job, tokens, _), token in zip(entries, sampled, strict=True):
             if job.cancelled:
                 continue
@@ -139,7 +164,7 @@ class Scheduler:
                 job.state = None
                 job.cancelled = True
 
-    async def run(self):
+    async def run(self) -> None:
         try:
             while not self.closing:
                 self._admit()
